@@ -49,6 +49,8 @@ function formatTime(sec) {
   return m + ':' + String(s).padStart(2, '0');
 }
 
+const OVERLAY_SKINS = Object.freeze(['small', 'winamp', 'xbox', 'wmp', 'ipod', 'alien', 'minimal']);
+
 const OVERLAY_DEFAULTS = Object.freeze({
   bounds: null,
   skin: 'winamp',
@@ -66,11 +68,12 @@ function mergeOverlaySettings(stored) {
       width: Number(s.bounds.width) || 440,
       height: Number(s.bounds.height) || 190,
     } : null,
-    skin: (typeof s.skin === 'string') ? s.skin : OVERLAY_DEFAULTS.skin,
+    /* An unknown skin would leave the overlay unstyled, so it falls back. */
+    skin: (typeof s.skin === 'string' && OVERLAY_SKINS.indexOf(s.skin) !== -1) ? s.skin : OVERLAY_DEFAULTS.skin,
     compact: !!s.compact,
     volume: isFinite(vol) ? Math.min(1, Math.max(0, vol)) : OVERLAY_DEFAULTS.volume,
     showOnStart: !!s.showOnStart,
   };
 }
 
-module.exports = { clampBounds: clampBounds, sanitizePlayerState: sanitizePlayerState, formatTime: formatTime, OVERLAY_DEFAULTS: OVERLAY_DEFAULTS, mergeOverlaySettings: mergeOverlaySettings };
+module.exports = { clampBounds: clampBounds, sanitizePlayerState: sanitizePlayerState, formatTime: formatTime, OVERLAY_DEFAULTS: OVERLAY_DEFAULTS, OVERLAY_SKINS: OVERLAY_SKINS, mergeOverlaySettings: mergeOverlaySettings };

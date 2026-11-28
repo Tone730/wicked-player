@@ -7,7 +7,7 @@ for (const output of [process.stdout, process.stderr]) {
   }
 }
 
-const { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, shell, ipcMain, Tray, Menu, nativeImage, screen } = require('electron');
 const { autoUpdater } = require('electron-updater');
 const { spawn } = require('child_process');
 const path = require('path');
@@ -349,11 +349,45 @@ function createWindow() {
 }
 
 /* ---------- external overlay window (draggable, works over games) ---------- */
+const overlayState = require('./overlay-state.js');
+
+let overlaySettings = overlayState.mergeOverlaySettings(null);
+let overlayClickThrough = false;
+
+function overlaySettingsFile() {
+  try { return path.join(app.getPath('userData'), 'overlay-settings.json'); }
+  catch { return path.join(app.getPath('userData'), 'overlay-settings.json'); }
+}
+function loadOverlaySettings() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(overlaySettingsFile(), 'utf8'));
+    overlaySettings = overlayState.mergeOverlaySettings(raw);
+  } catch { overlaySettings = overlayState.mergeOverlaySettings(null); }
+  /* Older builds stored the position in their own file. */
+  try {
+    if (!overlaySettings.bounds) {
+      const legacy = path.join(app.getPath('userData'), 'overlay-bounds.json');
+      if (fs.existsSync(legacy)) {
+        const b = JSON.parse(fs.readFileSync(legacy, 'utf8'));
+        if (b && typeof b.x === 'number') {
+          overlaySettings.bounds = overlayState.mergeOverlaySettings({ bounds: b }).bounds;
+        }
+      }
+    }
+  } catch {}
+}
+function saveOverlaySettings() {
+  try { fs.writeFileSync(overlaySettingsFile(), JSON.stringify(overlaySettings, null, 2)); } catch {}
+}
+
 function createOverlay() {
-  var b = getSavedBounds();
+  loadOverlaySettings();
+  const displays = screen.getAllDisplays();
+  const b = overlaySettings.bounds ? overlayState.clampBounds(overlaySettings.bounds, displays) : null;
+  const compact = !!overlaySettings.compact;
   overlay = new BrowserWindow({
-    width: b ? b.width : 440,
-    height: b ? b.height : 190,
+    width: b ? b.width : (compact ? 360 : 440),
+    height: b ? b.height : (compact ? 90 : 190),
     minWidth: 240,
     minHeight: 60,
     maxWidth: 1400,
@@ -380,22 +414,42 @@ function createOverlay() {
   overlay.on("closed", function () { overlay = null; });
   overlay.on("moved", function () { saveOverlayBounds(); });
   overlay.on("resized", function () { saveOverlayBounds(); });
+  overlay.webContents.on("did-finish-load", function () { sendOverlaySettings(); });
 }
 
 function getSavedBounds() {
-  try {
-    var f = path.join(app.getPath("userData"), "overlay-bounds.json");
-    if (fs.existsSync(f)) return JSON.parse(fs.readFileSync(f, "utf8"));
-  } catch {}
-  return null;
+  loadOverlaySettings();
+  return overlaySettings.bounds;
 }
 
 function saveOverlayBounds() {
   if (!overlay || overlay.isDestroyed()) return;
   try {
-    var f = path.join(app.getPath("userData"), "overlay-bounds.json");
-    fs.writeFileSync(f, JSON.stringify(overlay.getBounds()));
+    overlaySettings.bounds = overlay.getBounds();
+    saveOverlaySettings();
   } catch {}
+}
+
+function sendOverlaySettings() {
+  if (!overlay || overlay.isDestroyed()) return;
+  try {
+    overlay.webContents.send('overlay:settings', {
+      skin: overlaySettings.skin,
+      compact: !!overlaySettings.compact,
+      volume: overlaySettings.volume,
+      clickThrough: !!overlayClickThrough,
+    });
+  } catch {}
+}
+
+/* Click-through keeps the overlay visible over a game without swallowing the
+   game's clicks. The overlay can be clicked again through the hotkey. */
+function setOverlayClickThrough(on) {
+  overlayClickThrough = !!on;
+  if (overlay && !overlay.isDestroyed()) {
+    try { overlay.setIgnoreMouseEvents(overlayClickThrough, { forward: true }); } catch {}
+  }
+  sendOverlaySettings();
 }
 
 function showOverlay() {
@@ -404,15 +458,14 @@ function showOverlay() {
   overlay.show();
   overlay.setAlwaysOnTop(true, "screen-saver");
   overlay.moveTop();
+  setOverlayClickThrough(overlayClickThrough);
+  sendOverlaySettings();
+  pushOverlayState(true).catch(() => {});
 }
 
 function toggleOverlay() {
   if (overlay && overlay.isVisible()) { overlay.hide(); return; }
-  if (!overlay) createOverlay();
-  if (!overlay) return;
-  overlay.show();
-  overlay.setAlwaysOnTop(true, "screen-saver");
-  overlay.moveTop();
+  showOverlay();
 }
 
 /* ---------- IPC ---------- */
@@ -528,17 +581,24 @@ function readPlayerState() {
     .catch(() => null);
 }
 
-async function pushOverlayState() {
+async function pushOverlayState(force) {
   if (!win) return;
   const st = await readPlayerState();
   if (!st) return;
 
-  /* The overlay only needs a redraw when something visible changes. */
-  const overlaySig = [st.title, st.artist, st.art, st.playing, Math.floor(st.pos)].join('|');
-  if (overlaySig !== lastOverlaySignature) {
+  /* The overlay UI only renders a state that carries `ok` and `hasTrack`, so
+     the raw probe result is normalized before it is sent. */
+  const overlayStateObj = overlayState.sanitizePlayerState(st);
+
+  /* The overlay only needs a redraw when something visible changes. A forced
+     push is used when the overlay opens: while it was hidden the signature
+     kept changing, so a normal push would be swallowed and the overlay would
+     show an empty panel. */
+  const overlaySig = [overlayStateObj.title, overlayStateObj.artist, overlayStateObj.art, overlayStateObj.playing, Math.floor(overlayStateObj.pos)].join('|');
+  if (force || overlaySig !== lastOverlaySignature) {
     lastOverlaySignature = overlaySig;
     if (overlay && overlay.isVisible()) {
-      try { overlay.webContents.send('overlay:state', st); } catch {}
+      try { overlay.webContents.send('overlay:state', overlayStateObj); } catch {}
     }
   }
 
@@ -591,13 +651,28 @@ function runOverlayCmd(cmd) {
   } else if (c === 'seek') {
     const v = Number(cmd.value || 0);
     execDriver(`(() => { ${ACTIVE_AUDIO_DRIVER_PREFIX} if(a) a.currentTime=${v}; })()`);
+  } else if (c === 'volume') {
+    const v = Math.min(1, Math.max(0, Number(cmd.value)));
+    overlaySettings.volume = v;
+    saveOverlaySettings();
+    execDriver(`(() => { ${ACTIVE_AUDIO_DRIVER_PREFIX} if(a) a.volume=${v}; })()`);
+  } else if (c === 'like') {
+    execDriver(`(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.title||'')==='Like' || (x.getAttribute&&x.getAttribute('aria-label')||'').toLowerCase()==='like');
+      if(b) b.click(); })()`);
+  } else if (c === 'ui') {
+    if (typeof cmd.skin === 'string') overlaySettings.skin = cmd.skin;
+    if (typeof cmd.compact === 'boolean') overlaySettings.compact = cmd.compact;
+    saveOverlaySettings();
+    sendOverlaySettings();
+  } else if (c === 'click-through') {
+    setOverlayClickThrough(cmd.value === undefined ? !overlayClickThrough : !!cmd.value);
   } else if (c === 'close-overlay') {
     toggleOverlay();
   }
 }
 
 ipcMain.on('overlay:cmd', (_e, cmd) => { runOverlayCmd(cmd); });
-ipcMain.on('overlay:ready', () => { startStateTimer(); pushOverlayState().catch(() => {}); });
+ipcMain.on('overlay:ready', () => { startStateTimer(); sendOverlaySettings(); pushOverlayState(true).catch(() => {}); });
 ipcMain.handle('overlay:ping', () => true);
 
 ipcMain.on('winctl', (_e, action) => {
@@ -637,6 +712,7 @@ ipcMain.handle('updates:install', () => {
 
 /* ---------- lifecycle ---------- */
 app.whenReady().then(() => {
+  loadOverlaySettings();
   createWindow();
   createTray();
   startStateTimer();
@@ -674,6 +750,7 @@ function registerHotkeys() {
     'CommandOrControl+Alt+Left': 'prev',
     'CommandOrControl+Alt+Space': 'toggle',
     'CommandOrControl+Alt+O': 'overlay',
+    'CommandOrControl+Alt+P': 'click-through',
     // native OS media keys — routed to the renderer's onHotkey handler
     'MediaPlayPause': 'toggle',
     'MediaTrackNext': 'next',
@@ -684,6 +761,7 @@ function registerHotkeys() {
     try {
       globalShortcut.register(accel, () => {
         if (action === 'overlay') { toggleOverlay(); return; }
+        if (action === 'click-through') { setOverlayClickThrough(!overlayClickThrough); return; }
         if (action === 'pause') { runOverlayCmd({ type: 'pause' }); return; }
         try { win?.webContents.send('hotkey', action); } catch {}
       });

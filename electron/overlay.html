@@ -14,6 +14,8 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
 #drag button{-webkit-app-region:no-drag;background:none;border:none;color:rgba(244,242,255,.45);
   cursor:pointer;font-size:11px;padding:1px 4px;border-radius:4px}
 #drag button:hover{color:#fff;background:rgba(255,255,255,.1)}
+#root.passthrough{opacity:.82}
+#root.passthrough #drag button#btnPass{color:#5eead4}
 #body{flex:1;display:flex;align-items:center;gap:10px;padding:6px 12px;min-height:0}
 #art{width:52px;height:52px;border-radius:8px;flex:0 0 auto;
   background:rgba(255,255,255,.06) center/cover no-repeat}
@@ -80,12 +82,25 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
 .skin-alien #artist{color:#22c006}
 .skin-alien #seekFill{background:#39ff14}
 .skin-alien #btns .play{background:#39ff14;color:#000;border-color:#39ff14}
+/* "Small" and "Minimal" are the two low-key skins. */
+.skin-small #root{background:linear-gradient(160deg,rgba(18,16,31,.97),rgba(10,8,20,.98));border:1px solid rgba(168,85,247,.4);border-radius:14px}
+.skin-small #drag{height:18px}
+.skin-small #art{width:42px;height:42px;border-radius:10px}
+.skin-small #title{font-size:12px}
+.skin-minimal #root{background:rgba(12,11,20,.92);border:1px solid rgba(255,255,255,.08);border-radius:8px}
+.skin-minimal #drag{background:none;height:16px}
+.skin-minimal #art{width:36px;height:36px;border-radius:6px}
+.skin-minimal #title{color:#f4f2ff;font-size:11.5px}
+.skin-minimal #artist{color:rgba(244,242,255,.55)}
+.skin-minimal #foot{display:none}
+.skin-minimal #seekFill{background:rgba(168,85,247,.9)}
 </style>
 </head>
 <body>
 <div id="root">
   <div id="drag">
     <div class="ttl">WICKED PLAYER</div>
+    <button id="btnPass" aria-label="Click-through mode" title="Click-through — the game keeps the mouse (Ctrl+Alt+P)">&#9003;</button>
     <button id="btnHide" aria-label="Hide overlay" title="Hide (Ctrl+Alt+O to reopen)">&#x2014;</button>
     <button id="btnClose" aria-label="Close overlay" title="Close">&#x2715;</button>
   </div>
@@ -132,12 +147,29 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
   };
 
   function $(id) { return document.getElementById(id); }
+  var root = document.getElementById('root');
   var E = { art:$('art'),title:$('title'),artist:$('artist'),pos:$('posEl'),dur:$('durEl'),
     seek:$('seek'),seekFill:$('seekFill'),play:$('btnPlay'),prev:$('btnPrev'),next:$('btnNext'),
     like:$('btnLike'),vol:$('vol'),skin:$('skinSel'),status:$('status'),stBig:$('stBig'),stSmall:$('stSmall') };
 
-  function applySkin(name) { root.className = (S.settings.compact ? 'compact ' : '') + 'skin-' + (name || 'small'); }
-  function applyCompact(c) { root.classList.toggle('compact', !!c); }
+  var SKINS = ['small','winamp','xbox','wmp','ipod','alien','minimal'];
+
+  function applySkin(name) {
+    if (!root) return;
+    /* The skin rules are written as ".skin-x #root", so the skin class has to
+       live on an ancestor of #root — not on #root itself. */
+    var skin = 'skin-' + (name || 'small');
+    if (document.body.dataset.wpSkin === skin) return;
+    document.body.dataset.wpSkin = skin;
+    SKINS.forEach(function (s) { document.body.classList.remove('skin-' + s); });
+    document.body.classList.add(skin);
+    root.className = S.settings.compact ? 'compact' : '';
+  }
+  function applyCompact(c) {
+    if (!root) return;
+    root.classList.toggle('compact', !!c);
+    root.className = S.settings.compact ? 'compact' : '';
+  }
 
   function fmt(sec) {
     var n = Math.max(0, Math.floor(Number(sec) || 0));
@@ -183,6 +215,13 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
     if (d.skin) { S.settings.skin = d.skin; E.skin.value = d.skin; applySkin(d.skin); }
     if (typeof d.compact === 'boolean') { S.settings.compact = d.compact; applyCompact(d.compact); }
     if (typeof d.volume === 'number') { S.settings.volume = d.volume; E.vol.value = String(Math.round(d.volume * 100)); }
+    if (typeof d.clickThrough === 'boolean') {
+      S.settings.clickThrough = d.clickThrough;
+      if (root) root.classList.toggle('passthrough', d.clickThrough);
+      $('btnPass').title = d.clickThrough
+        ? 'Click-through is on — press Ctrl+Alt+P to take the mouse back'
+        : 'Click-through — the game keeps the mouse (Ctrl+Alt+P)';
+    }
   });
 
   /* controls */
@@ -208,6 +247,7 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
   };
   $('btnHide').onclick = function () { wu.winctl('overlay'); };
   $('btnClose').onclick = function () { wu.winctl('overlay'); };
+  $('btnPass').onclick = function () { wu.overlayCmd({ type: 'click-through' }); };
 
   E.seek.addEventListener('keydown', function (e) {
     if (E.seek.disabled) return;

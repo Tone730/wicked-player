@@ -50,10 +50,9 @@ test('automatic reward redemption persists the premium grant before success', ()
   assert.match(route, /status\(503\)/);
   assert.match(route, /pending_redemption/);
 });
-
 test('only premium and jackpot rewards are redeemed automatically', () => {
   assert.match(serverSource, /function isPremiumRewardType\(type\) \{\s*return type === 'premium' \|\| type === 'jackpot';/);
-  const route = section(serverSource, "app.post('/api/reward/issue'", "app.get('/api/config/discord-invite'");
+  const route = section(serverSource, "app.post('/api/reward/issue'", 'ADMIN: manually issue a reward');
   assert.match(route, /isPremiumRewardType\(finalType\.type\)/);
   assert.doesNotMatch(route, /'mega'/);
 });

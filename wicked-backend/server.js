@@ -136,12 +136,21 @@ function sniffType(b, claimed) {
       ? { mime: 'audio/mp4', ext: 'm4a', kind: 'audio' }
       : { mime: 'video/mp4', ext: 'mp4', kind: 'video' };
   }
-  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3)
-    return { mime: 'video/webm', ext: 'webm', kind: 'video' };
+  if (b[0] === 0x1a && b[1] === 0x45 && b[2] === 0xdf && b[3] === 0xa3) {
+    /* WebM carries both video and audio-only (Opus) streams. A clip recorded
+       from the music is audio-only, so the claimed type tells them apart. */
+    return /^audio\//i.test(String(claimed || ''))
+      ? { mime: 'audio/webm', ext: 'webm', kind: 'audio' }
+      : { mime: 'video/webm', ext: 'webm', kind: 'video' };
+  }
+  if (s(4) === 'OggS') return { mime: 'audio/ogg', ext: 'ogg', kind: 'audio' };
   return null;
 }
 app.post('/upload', (req, res) => {
-  const m = /^data:([^;,]+);base64,([A-Za-z0-9+/=\s]+)$/.exec(String(req.body?.data || ''));
+  /* The data URL may carry MIME parameters ("audio/webm;codecs=opus"), which
+     a recorded clip always does. Only the type itself is used, the
+     parameters are ignored. */
+  const m = /^data:([^;,]+)(?:;[^;,]+)*;base64,([A-Za-z0-9+/=\s]+)$/.exec(String(req.body?.data || ''));
   if (!m) return res.status(400).json({ error: 'missing data' });
   const buf = Buffer.from(m[2], 'base64');
   if (!buf.length) return res.status(400).json({ error: 'empty file' });
@@ -559,6 +568,91 @@ function mapSpotifyCatalogTrack(t, genre = null) {
     src: 'spotify',
   };
 }
+/* ============================================================
+   AUDIUS: a keyless catalog of full-length tracks.
+   Unlike the 30 second previews of the catalog providers, an Audius
+   stream is the whole song, so it plays instantly without yt-dlp.
+   ============================================================ */
+const AUDIUS_API = 'https://discoveryprovider.audius.co/v1';
+const AUDIUS_APP = 'WickedPlayer';
+
+function mapAudiusTrack(track) {
+  const name = String(track?.title || '').trim();
+  if (!name || !track?.id) return null;
+  const artist = String(
+    (track.user && track.user.name)
+    || (Array.isArray(track.artists) ? track.artists.map((a) => a?.name || a).filter(Boolean).join(', ') : '')
+    || '',
+  ).trim();
+  const query = streamQueryFor(name, artist);
+  const art = track.artwork || null;
+  return {
+    id: `au-${track.id}`,
+    name,
+    artist: artist || 'Unknown artist',
+    album: '',
+    art: (art && (art['480x480'] || art['1000x1000'] || art['150x150'])) || null,
+    duration_ms: (Number(track.duration) || 0) * 1000,
+    genre: track.genre || (typeof track.tags === 'string' ? track.tags.split(',')[0].trim() : null) || null,
+    preview_url: null,
+    stream_url: `/stream?q=${encodeURIComponent(query)}&audius=${encodeURIComponent(String(track.id))}`,
+    src: 'audius',
+  };
+}
+async function searchAudius(query, limit = 12) {
+  const response = await axios.get(`${AUDIUS_API}/tracks/search`, {
+    params: { query, app_name: AUDIUS_APP },
+    timeout: PROVIDER_TIMEOUT_MS,
+  });
+  const rows = Array.isArray(response.data?.data) ? response.data.data : [];
+  return rows
+    .filter((track) => track && track.id && track.is_streamable !== false)
+    .map(mapAudiusTrack)
+    .filter(Boolean)
+    .slice(0, limit);
+}
+/* Resolve an Audius track to a playable URL. The stream endpoint answers with
+   a redirect to the actual audio file, so the redirect target is followed
+   here instead of by the browser. */
+async function resolveAudiusStream(id, fallbackTitle) {
+  const safeId = String(id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40);
+  if (!safeId) return null;
+  const response = await axios.get(`${AUDIUS_API}/tracks/${safeId}/stream`, {
+    params: { app_name: AUDIUS_APP },
+    timeout: 12000,
+    maxRedirects: 0,
+    validateStatus: (status) => status >= 200 && status < 400,
+  });
+  let finalUrl = response.headers?.location || null;
+  if (!finalUrl && response.data && typeof response.data === 'object' && response.data.url) {
+    finalUrl = response.data.url;
+  }
+  if (!finalUrl || !/^https:\/\//i.test(String(finalUrl))) return null;
+
+  let meta = null;
+  try {
+    const detail = await axios.get(`${AUDIUS_API}/tracks/${safeId}`, {
+      params: { app_name: AUDIUS_APP },
+      timeout: 8000,
+    });
+    meta = detail.data?.data || null;
+  } catch { /* the title is optional */ }
+  const title = meta
+    ? `${meta.title || fallbackTitle}${meta.user?.name ? ' - ' + meta.user.name : ''}`
+    : fallbackTitle;
+  return {
+    title,
+    duration: Number(meta?.duration) || 0,
+    audio_url: String(finalUrl),
+    proxied_url: `/audio?u=${encodeURIComponent(String(finalUrl))}`,
+    bitrate: 128,
+    ext: 'webm',
+    extractor: 'audius',
+    video_id: null,
+    source: 'audius',
+  };
+}
+
 function attachExactPreview(track) {
   try {
     const query = new URL(track.stream_url, 'http://localhost').searchParams.get('q');
@@ -587,6 +681,9 @@ app.get('/search', async (req, res) => {
     timeout: PROVIDER_TIMEOUT_MS,
   }).then((response) => (response.data.data || []).map(mapDeezerTrack)));
 
+  /* --- Audius (keyless, full-length streams) --- */
+  const audiusP = one(searchAudius(query, 12));
+
   /* --- Spotify (official catalog via client-credentials, optional) --- */
   const spotifyP = one(getSpotifyToken().then(async (tok) => {
     if (!tok) return [];
@@ -605,9 +702,9 @@ app.get('/search', async (req, res) => {
 
   /* Return as soon as the useful providers answer. A slow optional provider
      must never hold the whole search hostage. */
-  const [it, dz, sp] = await collectWithin(
-    [itunesP, deezerP, spotifyP], CATALOG_RESPONSE_BUDGET_MS);
-  const merged = mergeTracks([sp, it, dz], query);
+  const [it, dz, sp, au] = await collectWithin(
+    [itunesP, deezerP, spotifyP, audiusP], CATALOG_RESPONSE_BUDGET_MS);
+  const merged = mergeTracks([sp, it, dz, au], query);
   if (!merged.length) return res.status(503).json({ error: 'Search temporarily unavailable' });
   merged.forEach(attachExactPreview);
 
@@ -846,6 +943,7 @@ function commitPremiumReward(d, rw, req, now) {
       rewardCode: rw.code,
       premiumCode: rw.premiumCode,
       type: rw.type,
+      days: rw.days,
       id: rw.redemptionId,
       /* The entitlement starts when the grant is committed, not when the
          reward was issued: a retry days later must still grant a full
@@ -1023,6 +1121,98 @@ app.post('/api/reward/issue', (req, res) => {
     return res.status(outcome.status).json({ error: outcome.message });
   }
   return res.json(rw);
+});
+/* ============================================================
+   ADMIN: manually issue a reward to a listener.
+   A premium reward is redeemed immediately as a temporary subscription
+   (7 or 30 days), exactly like a listening reward, and shows up in the
+   redemption feed. Every other reward is issued for the listener to
+   claim themselves.
+   ============================================================ */
+function requireAdminSession(req, res, next) {
+  const u = auth.userFromReq(req);
+  if (!u || !u.account || u.account.role !== 'admin') return res.status(403).json({ error: 'admin only' });
+  next();
+}
+const ADMIN_REWARD_TYPES = REWARD_TYPES.filter((entry) => entry.type !== 'mega');
+app.post('/api/admin/reward/issue', requireAdminSession, async (req, res) => {
+  const admin = auth.userFromReq(req).account.username;
+  const user = String(req.body.user || '').trim();
+  const type = String(req.body.type || '').trim();
+  if (!user) return res.status(400).json({ error: 'Username required' });
+  if (!auth.users[user]) return res.status(404).json({ error: `No account named '${user}'` });
+  const def = ADMIN_REWARD_TYPES.find((entry) => entry.type === type);
+  if (!def) return res.status(400).json({ error: 'Unknown reward type' });
+  const now = Date.now();
+
+  let d;
+  try {
+    d = readRewards();
+    rewardRedemptionState(d);
+  } catch (error) {
+    process.stderr.write(`[rewards] admin issue read failed: ${error && error.message || error}\n`);
+    return res.status(503).json({ error: 'The reward store is unavailable. Please try again.' });
+  }
+
+  const rw = {
+    code: rewardCode(),
+    user,
+    type: def.type,
+    label: def.label,
+    at: now,
+    claimed: false,
+    status: 'issued',
+    issuedBy: admin,
+    source: 'admin',
+  };
+  while (d.issued.some((row) => row && row.code === rw.code)) rw.code = rewardCode();
+
+  const premiumReward = isPremiumRewardType(def.type);
+  if (premiumReward) {
+    const days = def.type === 'jackpot' ? 7 : 30;
+    rw.days = days;
+    let comm;
+    let codes;
+    try {
+      comm = readCommunityStore(communityFile);
+      codes = readCodesStore(codesFile);
+    } catch (error) {
+      process.stderr.write(`[rewards] admin issue store read failed: ${error && error.message || error}\n`);
+      return res.status(503).json({ error: 'The premium store is unavailable. Please try again.' });
+    }
+    const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    do {
+      rw.premiumCode = Array.from({ length: 8 }, () => chars[Math.floor(Math.random() * chars.length)]).join('');
+    } while (codes[rw.premiumCode] || comm.premiumCodeRedemptions?.[rw.premiumCode]);
+    rw.redemptionId = crypto.randomUUID();
+    rw.status = 'pending_redemption';
+  }
+
+  d.issued.push(rw);
+  if (d.issued.length > 500) d.issued = d.issued.slice(-500);
+  try {
+    writeRewards(d);
+  } catch (error) {
+    process.stderr.write(`[rewards] admin issue save failed: ${error && error.message || error}\n`);
+    return res.status(503).json({ error: 'The reward could not be saved. Please try again.' });
+  }
+
+  try {
+    auth.appendActivity('reward', req, {
+      code: rw.code, type: rw.type, user, issuedBy: admin, source: 'admin',
+    });
+  } catch { /* the activity log is optional */ }
+
+  if (!premiumReward) return res.json({ ok: true, reward: rw });
+
+  const outcome = commitPremiumReward(d, rw, req, now);
+  if (!outcome.ok) {
+    rw.status = 'failed';
+    rw.failure = outcome.message;
+    try { writeRewards(d); } catch { /* the receipt decides the outcome */ }
+    return res.status(outcome.status).json({ error: outcome.message });
+  }
+  return res.json({ ok: true, reward: rw, redemption: outcome.redemption });
 });
 app.get('/api/config/discord-invite', (_req, res) => {
   let invite = process.env.DISCORD_INVITE || null;
@@ -1256,31 +1446,101 @@ app.get('/api/album', async (req, res) => {
 });
 /* ============================================================
    LYRICS: lrclib.net (free, real-time synced lyrics)
-============================================================ */
-app.get('/lyrics', async (req, res) => {
-  const { artist, track } = req.query;
-  if (!artist || !track) return res.status(400).json({ error: 'Missing ?artist= or ?track=' });
+   A cached answer is served instantly, so a repeated track never waits on
+   the upstream service. When lrclib has nothing, a second keyless source
+   (lyrics.ovh) supplies plain lyrics instead of an empty panel.
+   ============================================================ */
+const LYRICS_CACHE_FILE = path.join(__dirname, 'data', 'lyrics-cache.json');
+const LYRICS_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+const LYRICS_MISS_TTL_MS = 6 * 60 * 60 * 1000;
+const lyricsCache = new Map();
+let lyricsCacheDirty = false;
+try {
+  const saved = JSON.parse(fs.readFileSync(LYRICS_CACHE_FILE, 'utf8'));
+  for (const [key, row] of Object.entries(saved || {})) {
+    if (row && row.at) lyricsCache.set(key, row);
+  }
+} catch { /* the cache is optional */ }
+function persistLyricsCache() {
+  if (!lyricsCacheDirty) return;
+  lyricsCacheDirty = false;
+  const now = Date.now();
+  const out = {};
+  for (const [key, row] of lyricsCache) {
+    if (now - (row.at || 0) < LYRICS_CACHE_TTL_MS) out[key] = row;
+  }
+  try { atomicWriteJSON(LYRICS_CACHE_FILE, out); } catch { /* cache write is best effort */ }
+}
+setInterval(persistLyricsCache, 60000).unref();
 
-  const pick = (d) => ({ synced: d?.syncedLyrics || null, plain: d?.plainLyrics || null });
+function cleanLyricQuery(value) {
+  return String(value || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+}
+function pickLyrics(data) {
+  return { synced: data?.syncedLyrics || null, plain: data?.plainLyrics || null };
+}
+async function fetchLrclibLyrics(artist, track) {
   try {
     const response = await axios.get('https://lrclib.net/api/get', {
       params: { artist_name: artist, track_name: track },
-      timeout: 10000,
+      timeout: 8000,
     });
-    const out = pick(response.data);
-    if (out.synced || out.plain) return res.json(out);
-  } catch { /* fall through to search */ }
-
-  /* fallback: lrclib search — grabs the closest match */
+    const out = pickLyrics(response.data);
+    if (out.synced || out.plain) return { ...out, source: 'lrclib' };
+  } catch { /* fall through to the search endpoint */ }
   try {
     const response = await axios.get('https://lrclib.net/api/search', {
-      params: { q: `${track} ${artist}`, limit: 5 },
-      timeout: 10000,
+      params: { q: `${track} ${artist}`, limit: 8 },
+      timeout: 8000,
     });
-    const best = (response.data || []).find((x) => x.syncedLyrics || x.plainLyrics);
-    return res.json(pick(best));
+    const rows = Array.isArray(response.data) ? response.data : [];
+    const best = rows.find((row) => row && (row.syncedLyrics || row.plainLyrics));
+    if (best) {
+      const out = pickLyrics(best);
+      return { ...out, source: 'lrclib-search' };
+    }
   } catch { /* nothing found */ }
-  res.json({ synced: null, plain: null });
+  return null;
+}
+async function fetchLyricsOvh(artist, track) {
+  try {
+    const response = await axios.get(
+      `https://api.lyrics.ovh/v1/${encodeURIComponent(artist)}/${encodeURIComponent(track)}`,
+      { timeout: 8000 },
+    );
+    const text = String(response.data?.lyrics || '').trim();
+    if (!text) return null;
+    /* The service sometimes prefixes an "[00:00] Artist - Title" header. */
+    const plain = text.replace(/^\s*\[\d{1,2}:\d{2}\][^\n]*\n?/, '').trim();
+    if (!plain) return null;
+    return { synced: null, plain, source: 'lyrics.ovh' };
+  } catch { return null; }
+}
+app.get('/lyrics', async (req, res) => {
+  const artist = cleanLyricQuery(req.query.artist);
+  const track = cleanLyricQuery(req.query.track);
+  if (!artist || !track) return res.status(400).json({ error: 'Missing ?artist= or ?track=' });
+
+  const key = catalogKey(`${artist} ${track}`);
+  const hit = lyricsCache.get(key);
+  if (hit) {
+    const age = Date.now() - (hit.at || 0);
+    const hasLyrics = Boolean(hit.synced || hit.plain);
+    if (hasLyrics && age < LYRICS_CACHE_TTL_MS) {
+      return res.json({ synced: hit.synced, plain: hit.plain, source: hit.source, cached: true });
+    }
+    /* A miss is remembered for a shorter time: lyrics appear over time. */
+    if (!hasLyrics && age < LYRICS_MISS_TTL_MS) {
+      return res.json({ synced: null, plain: null, source: 'none', cached: true });
+    }
+  }
+
+  let out = await fetchLrclibLyrics(artist, track);
+  if (!out) out = await fetchLyricsOvh(artist, track);
+  if (!out) out = { synced: null, plain: null, source: 'none' };
+  lyricsCache.set(key, { ...out, at: Date.now() });
+  lyricsCacheDirty = true;
+  res.json({ synced: out.synced, plain: out.plain, source: out.source, cached: false });
 });
 
 /* ============================================================
@@ -1918,6 +2178,23 @@ app.get('/stream', async (req, res) => {
 
   const preview = String(req.query.preview || '').trim();
   if (preview) rememberPreview(query, preview, query, 30);
+
+  /* An Audius result is already a full-length stream. It is resolved
+     directly instead of queueing a yt-dlp lookup, so the track starts
+     playing right away. */
+  const audiusId = String(req.query.audius || '').trim();
+  if (audiusId) {
+    try {
+      const data = await resolveAudiusStream(audiusId, query);
+      if (data) {
+        res.set('X-WP-Stream-Source', 'audius');
+        return res.json(data);
+      }
+    } catch (error) {
+      process.stderr.write(`[audius] resolve failed: ${error && error.message || error}\n`);
+    }
+    return res.status(404).json({ error: 'That track is no longer available on Audius' });
+  }
 
   try {
     const sessionCookie = String(req.headers.cookie || '').match(/(?:^|;\s*)wpsid=([^;]+)/i);

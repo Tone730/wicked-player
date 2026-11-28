@@ -608,6 +608,10 @@
         .wp-video-head button{border:0;background:transparent;color:#fff;font-size:14px;cursor:pointer;padding:2px 6px}
         #wpYTPlayer{width:100%;height:100%;flex:1;background:#000}
         #wpVideoNote{padding:5px 10px;font:11px/1.2 Outfit,system-ui,sans-serif;color:rgba(255,255,255,.62);background:rgba(255,255,255,.03)}
+        /* The bundled 🎥 button opens a plain YouTube iframe that always starts
+           at 0. It is hidden: the synced panel below replaces it. */
+        footer button[title="Music video"]{display:none!important}
+        .video-panel{display:none!important}
         @media(max-width:700px){.wp-video-panel{width:calc(100vw - 24px);right:12px;bottom:80px}}
       `;
       document.head.appendChild(style);
@@ -632,12 +636,30 @@
     const btn = document.createElement('button');
     btn.id = 'wpVideoBtn';
     btn.className = 'icon-btn';
-    btn.title = 'Video';
+    btn.title = 'Music video — synced to the audio';
+    btn.setAttribute('aria-label', 'Music video synced to the audio');
     btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M4 5h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm6 3v8l6-4-6-4z"/></svg>';
     btn.onclick = toggleVideoPanel;
     const lyricsBtn = [...document.querySelectorAll('footer button')].find((b) => b.title === 'Lyrics');
     if (lyricsBtn && lyricsBtn.parentNode) lyricsBtn.parentNode.insertBefore(btn, lyricsBtn);
     else footer.appendChild(btn);
+  }
+
+  /* The bundled 🎥 button would open an iframe that always starts at 0. Every
+     click on it is redirected to the synced panel instead. */
+  function neutralizeBundleVideoButton() {
+    const btns = [...document.querySelectorAll('footer button[title="Music video"]')];
+    for (const b of btns) {
+      if (b.__wpVideoBound) continue;
+      b.__wpVideoBound = true;
+      b.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+        toggleVideoPanel();
+      }, true);
+    }
+    return btns.length;
   }
 
   function wireLyricsVideoButton() {
@@ -764,7 +786,282 @@
   }
 
   ensureVideoUI();
-  setInterval(() => { ensureVideoButton(); wireLyricsVideoButton(); }, 1500);
+  setInterval(() => { ensureVideoButton(); ensureLyricsButton(); wireLyricsVideoButton(); neutralizeBundleVideoButton(); }, 1500);
+
+  /* ============================================================
+     15. LYRICS — the app closes the read-along pane on every track
+     start (qn(!1) in the play path), so the lyrics look "gone".
+     The pane is kept open unless the listener closed it, and a
+     footer button makes it discoverable.
+     ============================================================ */
+  function lyricsPane() { return document.querySelector('section.lyrics'); }
+  function lyricsToggleButton() { return document.querySelector('button[title="Lyrics read-along"]'); }
+
+  function ensureLyricsButton() {
+    const footer = document.querySelector('footer');
+    if (!footer) return;
+    let btn = document.getElementById('wpLyricsBtn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'wpLyricsBtn';
+      btn.className = 'icon-btn';
+      btn.title = 'Lyrics';
+      btn.setAttribute('aria-label', 'Lyrics read-along');
+      btn.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><path d="M4 5h16v2H4zm0 4h11v2H4zm0 4h16v2H4zm0 4h9v2H4z"/></svg>';
+      btn.onclick = () => { const nav = lyricsToggleButton(); if (nav) nav.click(); };
+      footer.appendChild(btn);
+    }
+    const open = !!lyricsPane();
+    btn.classList.toggle('active', open);
+    btn.setAttribute('aria-label', open ? 'Hide lyrics' : 'Lyrics read-along');
+  }
+
+  const lyricsState = { open: false, userClosed: false, reopenAt: 0, attempts: 0 };
+  function syncLyricsPane() {
+    const pane = lyricsPane();
+    if (pane) {
+      lyricsState.open = true;
+      lyricsState.userClosed = false;
+      lyricsState.attempts = 0;
+      return;
+    }
+    /* The pane was already closed — nothing to restore. */
+    if (!lyricsState.open) return;
+    lyricsState.open = false;
+    /* A close the listener asked for is never undone. */
+    if (lyricsState.userClosed) { lyricsState.userClosed = false; return; }
+    const now = Date.now();
+    if (lyricsState.attempts >= 3 || now - lyricsState.reopenAt < 2000) return;
+    const nav = lyricsToggleButton();
+    if (!nav) return;
+    lyricsState.reopenAt = now;
+    lyricsState.attempts++;
+    try { nav.click(); } catch {}
+  }
+  document.addEventListener('click', (e) => {
+    const t = e.target;
+    if (!t || typeof t.closest !== 'function') return;
+    const nav = t.closest('button[title="Lyrics read-along"]');
+    if (nav) { lyricsState.userClosed = !!lyricsPane(); return; }
+    const close = t.closest('section.lyrics .lyrics-close');
+    if (close && !close.classList.contains('wp-video-open') && !close.classList.contains('kar-open')) {
+      lyricsState.userClosed = true;
+    }
+  }, true);
+  setInterval(syncLyricsPane, 500);
+
+  /* ============================================================
+     16. SOUNDBOARD — record the music that is playing, not only
+     the microphone. The capture taps the player's master output
+     and the clip is saved through the app's own upload path, so
+     it lands in "Your pads" like an imported sound.
+     ============================================================ */
+  const capState = { recorder: null, chunks: [], dest: null, active: false, timer: null };
+  const CAP_MAX_MS = 30000;
+
+  function pickRecorderMime() {
+    if (typeof MediaRecorder === 'undefined') return '';
+    const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/ogg;codecs=opus', 'audio/ogg'];
+    for (const m of candidates) {
+      try { if (MediaRecorder.isTypeSupported && MediaRecorder.isTypeSupported(m)) return m; } catch {}
+    }
+    return '';
+  }
+
+  function ensureSoundboardCapture() {
+    const tools = document.querySelector('.sb-tools');
+    if (!tools) return;
+    let btn = document.getElementById('wpCapBtn');
+    if (!btn) {
+      btn = document.createElement('button');
+      btn.id = 'wpCapBtn';
+      btn.className = 'pill';
+      btn.title = 'Record the music that is playing into a soundboard pad';
+      btn.textContent = '⏺ Capture music';
+      btn.onclick = () => { toggleMusicCapture(); };
+      tools.appendChild(btn);
+    }
+    btn.textContent = capState.active ? '■ Stop capture' : '⏺ Capture music';
+    btn.classList.toggle('rec', capState.active);
+  }
+
+  async function toggleMusicCapture() {
+    if (capState.active) { stopMusicCapture(); return; }
+    const master = window.__wpMaster;
+    if (!master || !master.context) {
+      wpNotify('Start the music first — the capture records the player output.');
+      return;
+    }
+    if (typeof MediaRecorder === 'undefined') {
+      wpNotify('This browser cannot record audio.');
+      return;
+    }
+    try {
+      const ctx = master.context;
+      const dest = ctx.createMediaStreamDestination();
+      master.connect(dest);
+      const mime = pickRecorderMime();
+      const rec = new MediaRecorder(dest.stream, mime ? { mimeType: mime } : undefined);
+      capState.chunks = [];
+      capState.dest = dest;
+      capState.recorder = rec;
+      rec.ondataavailable = (e) => { if (e.data && e.data.size) capState.chunks.push(e.data); };
+      rec.onstop = async () => {
+        /* The recorder reports "audio/webm;codecs=opus". The parameters are
+           dropped so the data URL stays a plain "data:audio/webm;base64,..."
+           and the server can type the clip from its bytes. */
+        const cleanType = String(rec.mimeType || mime || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+        const blob = new Blob(capState.chunks, { type: cleanType });
+        try { master.disconnect(dest); } catch {}
+        capState.dest = null;
+        capState.recorder = null;
+        capState.active = false;
+        if (capState.timer) { clearTimeout(capState.timer); capState.timer = null; }
+        ensureSoundboardCapture();
+        await saveCapturedPad(blob);
+      };
+      rec.start(200);
+      capState.active = true;
+      capState.timer = setTimeout(() => { if (capState.active) stopMusicCapture(); }, CAP_MAX_MS);
+      ensureSoundboardCapture();
+      wpNotify('Capturing the music — press stop when you have enough.');
+    } catch (e) {
+      wpNotify('Could not capture the music: ' + ((e && e.message) || e));
+    }
+  }
+
+  function stopMusicCapture() {
+    if (!capState.recorder) return;
+    try { if (capState.recorder.state !== 'inactive') capState.recorder.stop(); } catch {}
+  }
+
+  async function saveCapturedPad(blob) {
+    const input = document.querySelector('.soundboard input[type="file"][accept="audio/*"]');
+    const name = 'music-' + Date.now().toString(36);
+    const cleanType = String(blob.type || 'audio/webm').split(';')[0].trim() || 'audio/webm';
+    if (input && typeof DataTransfer === 'function') {
+      try {
+        const file = new File([blob], name + '.webm', { type: cleanType });
+        const dt = new DataTransfer();
+        dt.items.add(file);
+        input.files = dt.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        wpNotify('Captured — saving as a soundboard pad…');
+        return;
+      } catch {}
+    }
+    await uploadCapturedPad(blob, name);
+  }
+
+  async function uploadCapturedPad(blob, name) {
+    try {
+      const data = await new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(reader.result);
+        reader.onerror = () => reject(new Error('read failed'));
+        reader.readAsDataURL(blob);
+      });
+      const res = await fetch('/upload', {
+        method: 'POST', credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, data }),
+      });
+      const out = await res.json().catch(() => ({}));
+      if (!res.ok || !out.url) throw new Error(out.error || 'upload failed');
+      let pads = [];
+      try { pads = JSON.parse(localStorage.getItem('wp-sb') || '[]'); } catch {}
+      if (!Array.isArray(pads)) pads = [];
+      pads.push({ label: name.slice(0, 12), url: out.url });
+      try { localStorage.setItem('wp-sb', JSON.stringify(pads)); } catch {}
+      wpNotify('Captured and saved. Reopen the Soundboard to see the new pad.');
+    } catch (e) {
+      wpNotify('Could not save the capture: ' + ((e && e.message) || e));
+    }
+  }
+  setInterval(ensureSoundboardCapture, 1500);
+
+  /* ============================================================
+     17. PROFILE — custom tags and animated banners have to
+     actually render: the app draws the tag but never the
+     animation class, and it never draws another listener's tag
+     or their animated banner at all.
+     ============================================================ */
+  let profilesCache = {};
+  function profileForLabel(label) {
+    if (!label) return null;
+    for (const [user, p] of Object.entries(profilesCache || {})) {
+      if (!p || typeof p !== 'object') continue;
+      if ((p.displayName || user) === label) return p;
+    }
+    return null;
+  }
+  function tagAnimationClass(anim) {
+    const a = String(anim || '').trim();
+    return (a && a !== 'none') ? 't-' + a : '';
+  }
+  function badgeChip(label) {
+    const c = document.createElement('span');
+    c.className = 'wp-badge-chip' + (label === 'verified' ? ' verified' : label === 'premium' ? ' premium' : (label === 'founder' || label === 'dj') ? ' ' + label : '');
+    c.textContent = label === 'superlistener' ? '★ superlistener' : label;
+    return c;
+  }
+  function decorateProfileCards() {
+    const me = myProfile || {};
+    /* My own card: the app only draws the tag when its own copy of the
+       profile has the tag fields, and it never draws the animation class.
+       Both are restored here, so a saved tag is always visible. */
+    document.querySelectorAll('.me-info > b').forEach((el) => {
+      let tag = el.querySelector('.prof-tag');
+      if (me.tagText) {
+        if (!tag) {
+          tag = document.createElement('span');
+          tag.className = 'prof-tag';
+          el.appendChild(tag);
+        }
+        tag.textContent = me.tagText;
+        tag.style.setProperty('--tag', me.tagColor || '#a855f7');
+        tag.style.boxShadow = me.tagGlow ? ('0 0 10px ' + (me.tagColor || '#a855f7')) : '';
+        for (const cls of [...tag.classList]) if (cls.indexOf('t-') === 0) tag.classList.remove(cls);
+        const anim = tagAnimationClass(me.tagAnim);
+        if (anim) tag.classList.add(anim);
+      }
+      const chips = (me.privacy && me.privacy.showBadges === false) ? [] : (me.badges || []);
+      if (!chips.length || el.querySelector('.wp-badge-chip')) return;
+      for (const b of chips) el.appendChild(badgeChip(b));
+    });
+    /* The same for the banner of my own card. */
+    document.querySelectorAll('.me-banner').forEach((el) => {
+      if (me.bannerAnimated) el.classList.add('anim');
+    });
+    /* Other listeners: tag + animated banner. */
+    document.querySelectorAll('.person').forEach((card) => {
+      const b = card.querySelector('.p-info > b');
+      if (!b) return;
+      const label = (b.firstChild && b.firstChild.nodeType === 3 ? b.firstChild.textContent : b.textContent || '').trim();
+      const p = profileForLabel(label);
+      if (!p) return;
+      const banner = card.querySelector('.p-banner');
+      if (banner && p.bannerAnimated) banner.classList.add('anim');
+      if (!p.tagText) return;
+      let tag = b.querySelector('.prof-tag');
+      if (!tag) {
+        tag = document.createElement('span');
+        tag.className = 'prof-tag';
+        b.appendChild(tag);
+      }
+      tag.textContent = p.tagText;
+      tag.style.setProperty('--tag', p.tagColor || '#a855f7');
+      tag.style.boxShadow = p.tagGlow ? ('0 0 10px ' + (p.tagColor || '#a855f7')) : '';
+      for (const cls of [...tag.classList]) if (cls.indexOf('t-') === 0) tag.classList.remove(cls);
+      const anim = tagAnimationClass(p.tagAnim);
+      if (anim) tag.classList.add(anim);
+      const chips = (p.privacy && p.privacy.showBadges === false) ? [] : (p.badges || []);
+      if (chips.length && !b.querySelector('.wp-badge-chip')) {
+        for (const chip of chips) b.appendChild(badgeChip(chip));
+      }
+    });
+  }
+  setInterval(decorateProfileCards, 2000);
 
   async function onEnded(event) {
     if (window.__wpContinuing) return;
@@ -1455,6 +1752,19 @@
     .wp-tag.typewriter{overflow:hidden;white-space:nowrap;width:0;border:0;padding-right:0;animation:wpType 3.4s steps(30,end) infinite}
     .wp-tag.glitch{animation:wpGlitch 2.2s steps(2) infinite}
     .wp-tag.wave{animation:wpBounce 2.4s ease-in-out infinite}
+    /* The app renders the tag as .prof-tag and ships animations only for a
+       subset of names. These rules make every saved animation visible. */
+    .prof-tag.t-glow{animation:wpTagPulse 1.8s ease-in-out infinite;box-shadow:0 0 12px var(--tag,#a855f7)}
+    .prof-tag.t-marquee{max-width:170px;overflow:hidden;white-space:nowrap;display:inline-block;vertical-align:middle;animation:wpMarquee 8s linear infinite}
+    .prof-tag.t-bounce{animation:wpBounce 1.6s ease-in-out infinite}
+    .prof-tag.t-flicker{animation:wpFlicker 2.6s steps(1) infinite}
+    .prof-tag.t-typewriter{overflow:hidden;white-space:nowrap;width:0;border:0;padding-right:0;animation:wpType 3.4s steps(30,end) infinite}
+    .prof-tag.t-glitch{animation:wpGlitch 2.2s steps(2) infinite}
+    .prof-tag.t-wave{animation:wpBounce 2.4s ease-in-out infinite}
+    /* Animated banners on other listeners' cards (the app only animates
+       its own .me-banner). */
+    .p-banner.anim{background-size:220% 220%!important;animation:wpBannerPulse 9s ease infinite}
+    @keyframes wpBannerPulse{0%{background-position:0% 50%}50%{background-position:100% 50%}100%{background-position:0% 50%}}
     @keyframes wpTagPulse{0%,100%{transform:scale(1);opacity:1}50%{transform:scale(1.08);opacity:.82}}
     @keyframes wpMarquee{0%,100%{text-indent:0}50%{text-indent:-70px}}
     @keyframes wpBounce{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
@@ -1503,7 +1813,6 @@
   `;
   document.head.appendChild(WP_PROFILE_STYLE);
 
-  let wpBadgeTimer = null;
   const WP_FRAME_CLASSES = ['none','neon','gold','prism','ember','galaxy','holo','orbit','cyber'].map((x) => 'wp-frame-' + x);
   const WP_EFFECT_CLASSES = ['none','glow','shimmer','rainbow','aurora','sparkles','particles','waves','nebula'].map((x) => 'wp-effect-' + x);
   const WP_BGANIM_CLASSES = ['none','pan','zoom','float','drift'].map((x) => 'wp-bganim-' + x);
@@ -1541,29 +1850,10 @@
     if (p.cardShape && p.cardShape !== 'rounded') document.body.classList.add('wp-card-' + p.cardShape);
     document.body.dataset.wpTheme = p.themePreset || 'midnight';
     pushPresenceFromProfile(p);
-    // badge + tag chips next to identity text (one timer total, not one per refresh)
-    if (wpBadgeTimer) clearInterval(wpBadgeTimer);
-    const chips = (p.privacy && p.privacy.showBadges === false) ? [] : (p.badges || []);
-    wpBadgeTimer = setInterval(() => {
-      document.querySelectorAll('[class*="profile-name"], [class*="me-name"]').forEach((el) => {
-        if (!el.dataset.wpBadges) {
-          el.dataset.wpBadges = '1';
-          for (const b of chips) {
-            const c = document.createElement('span');
-            c.className = 'wp-badge-chip' + (b === 'verified' ? ' verified' : b === 'premium' ? ' premium' : (b === 'founder' || b === 'dj') ? ' ' + b : '');
-            c.textContent = b === 'superlistener' ? '★ superlistener' : b;
-            el.appendChild(c);
-          }
-        }
-        if (p.tagText && !el.dataset.wpTag) {
-          el.dataset.wpTag = '1';
-          const t = document.createElement('span');
-          t.className = 'wp-tag ' + (p.tagStyle || 'solid') + ' ' + (p.tagGlow ? 'glow ' : '') + (p.tagAnim || '');
-          t.textContent = p.tagText;
-          el.appendChild(t);
-        }
-      });
-    }, 4000);
+    /* Badge + tag chips are painted by decorateProfileCards(): the app's own
+       profile card is re-rendered by React, so the chips are re-applied there
+       instead of being appended once to an element that no longer exists. */
+    decorateProfileCards();
   }
 
   let myProfile = null;
@@ -1572,6 +1862,7 @@
       const me = (window.__WP_USER || {}).username;
       if (!me) return;
       const all = await (await fetch('/api/profiles', { credentials: 'include' })).json();
+      profilesCache = (all && typeof all === 'object') ? all : {};
       if (all[me]) { myProfile = all[me]; applyProfileLook(myProfile); }
     } catch {}
   }
@@ -1657,7 +1948,7 @@
         ${L('Tag text','wpPfTag',p.tagText,'text',true)}
         ${L('Tag color','wpPfTagColor',p.tagColor || '#a855f7','color',true)}
         ${S('Tag style','wpPfTagStyle',p.tagStyle || 'solid', ['solid','outline','glass','gradient'], false)}
-        ${S('Tag animation','wpPfTagAnim',p.tagAnim || 'none', ['none','pulse','glow','rainbow','marquee','bounce','flicker','typewriter','glitch','wave'], true)}
+        ${S('Tag animation','wpPfTagAnim',p.tagAnim || 'none', ['none','shimmer','rainbow','pulse','neon','gold','fire','ice','toxic','candy','glow','marquee','bounce','flicker','typewriter','glitch','wave'], true)}
       </div>
       <div class="wp-sec">Discord presence — auto-config & CustomRP preset</div>
       <div class="wp-grid">
@@ -2099,6 +2390,11 @@
     '<div id="ovStatus"><div class="big" id="stBig">Connecting...</div><div class="small" id="stSmall">open the main app if this stays</div></div>'
   ].join("\n");
   document.body.appendChild(root);
+  /* The app itself is not needed in the overlay window. */
+  try {
+    const appRoot = document.getElementById("root");
+    if (appRoot && appRoot !== root) appRoot.style.display = "none";
+  } catch {}
 
   const $ = function (id) { return document.getElementById(id); };
   const E = {
@@ -2109,10 +2405,20 @@
   };
 
   function applySkin(name) {
-    root.className = (S.settings.compact ? "ov-root compact skin-" : "ov-root skin-") + (name || "winamp");
+    /* The skin rules are written as ".skin-x #ovRoot", so the skin class has
+       to sit on an ancestor of the overlay, not on the overlay itself. */
+    const skin = "skin-" + (name || "winamp");
+    if (document.body.dataset.wpSkin === skin) return;
+    document.body.dataset.wpSkin = skin;
+    for (const s of ["small", "winamp", "xbox", "wmp", "ipod", "alien", "minimal"]) {
+      document.body.classList.remove("skin-" + s);
+    }
+    document.body.classList.add(skin);
+    root.className = S.settings.compact ? "ov-root compact" : "ov-root";
   }
   function applyCompact(c) {
     root.classList.toggle("compact", !!c);
+    root.className = S.settings.compact ? "ov-root compact" : "ov-root";
   }
 
   function fmt(sec) {

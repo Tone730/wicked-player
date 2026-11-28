@@ -4,9 +4,9 @@ Ad-free music player with effects, lyrics, overlays, community profiles and Disc
 
 ## Download / Update
 
-**Latest release (v3.5.16):** https://github.com/Tone730/wicked-player/releases/latest
+**Latest release (v3.5.17):** https://github.com/Tone730/wicked-player/releases/latest
 
-Direct installer: https://github.com/Tone730/wicked-player/releases/latest/download/Wicked-Player-Setup-3.5.16.exe
+Direct installer: https://github.com/Tone730/wicked-player/releases/latest/download/Wicked-Player-Setup-3.5.17.exe
 
 Install once and the app auto-updates from GitHub (`latest.yml`). Existing installs from 3.5.0 onward pick up new releases automatically.
 
@@ -23,6 +23,24 @@ Install once and the app auto-updates from GitHub (`latest.yml`). Existing insta
 ### Discord presence settings
 
 ![Wicked Player Discord presence settings](docs/screenshots/04-presence.png)
+
+## What's in v3.5.17
+
+- **Synced music video** — the video panel now opens the selected track and starts at the audio's current position instead of always restarting at 0:00.
+- **Lyrics that stay put** — the read-along pane is no longer closed automatically on every track start. It reopens after a track change, and an intentional close is never undone.
+- **Reliable lyrics** — answers are cached for 30 days, and a second keyless source (lyrics.ovh) fills in plain lyrics when a track has no synced version.
+- **Record the music, not just the mic** — the soundboard can capture the player's own output, trim it to a pad, and save it through the app's normal upload path.
+- **Animated profile tags and banners** — every tag animation the app offers is accepted by the server, and tags plus animated banners now render on your own card and on other listeners' cards.
+- **The admin's own profile is visible again** — the reserved-name filter hid the real admin account, so its tags, banner and badges never appeared.
+- **A working desktop overlay** — the overlay ships as a local page with the installer, so it no longer depends on the main app or a web server.
+- **Click-through overlay** — `Ctrl+Alt+P` lets the overlay stay visible over a game without swallowing the mouse. Position, skin and volume persist between launches.
+- **Custom overlay skins** — `small` and `minimal` join the existing skins, and an unknown skin falls back instead of rendering unstyled.
+- **Restored admin panel** — top listeners, per-listener history, a full reward ledger and manual reward giving are back, and a failing panel says so instead of showing an empty list.
+- **Manual rewards** — an admin can hand out a reward to any listener. Premium and jackpot rewards are redeemed immediately as a temporary subscription (30 and 7 days); every other reward is issued for the listener to claim.
+- **Temporary Premium only** — listening rewards never convert a lifetime entitlement into a timed one.
+- **More keyless music** — Audius joins the search providers and streams full-length tracks without a key.
+- **Reserved usernames** — names owned by the app can no longer be registered by a visitor.
+- **Robust uploads** — a recorded clip is typed by its bytes, and a data URL with codec parameters (`audio/webm;codecs=opus`) no longer fails to upload.
 
 ## What's in v3.5.16
 

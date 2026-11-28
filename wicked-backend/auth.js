@@ -145,6 +145,8 @@ const ADMIN_USER = process.env.ADMIN_USER || 'admin';
 const ADMIN_PASS = process.env.ADMIN_PASS;
 if (!ADMIN_PASS) throw new Error('ADMIN_PASS must be set in .env');
 if (!process.env.ADMIN_KEY) throw new Error('ADMIN_KEY must be set in .env');
+/* Names that belong to the app itself. They can never be registered. */
+const RESERVED_USERNAMES = new Set(['admin', 'administrator', 'root', 'system', 'me', 'general', 'undefined', 'null']);
 if (!users[ADMIN_USER]) {
   const { salt, hash } = hashPassword(ADMIN_PASS);
   users[ADMIN_USER] = { passHash: hash, salt, role: 'admin', createdAt: Date.now(), banned: false };
@@ -274,6 +276,11 @@ router.post('/auth/register', (req, res) => {
   const password = String(req.body.password || '');
   if (!/^[a-zA-Z0-9_.-]{2,20}$/.test(username)) {
     return res.status(400).json({ error: 'Username: 2-20 chars, letters/numbers/_ - .' });
+  }
+  /* Reserved names belong to the app itself (and to the admin account that
+     already exists). They can never be registered by a visitor. */
+  if (RESERVED_USERNAMES.has(username.toLowerCase())) {
+    return res.status(400).json({ error: 'That username is reserved' });
   }
   if (password.length < 4) return res.status(400).json({ error: 'Password must be at least 4 characters' });
   if (users[username]) return res.status(409).json({ error: 'That username is taken' });
@@ -1416,6 +1423,79 @@ router.get('/admin/api/listening', requireAdmin, (_req, res) => {
     return { user, minutes: Math.round((st.total || 0) / 60), months: st.months || {}, plays: mine.length, topArtists: top };
   }).sort((a, b) => b.minutes - a.minutes);
   res.json(out);
+});
+
+router.get('/admin/api/top-listeners', requireAdmin, (_req, res) => {
+  const listens = readJsonSafe(LISTEN_FILE, {});
+  const lib = readJsonSafe(LIB_FILE, { history: [] });
+  const history = lib.history || [];
+  const rows = Object.entries(listens).map(([user, st]) => {
+    const mine = history.filter((h) => (h.user || 'guest') === user);
+    const artists = {};
+    const songs = {};
+    let lastHeard = 0;
+    for (const h of mine) {
+      const artist = (h.artist || 'Unknown').split(',')[0].trim() || 'Unknown';
+      artists[artist] = (artists[artist] || 0) + 1;
+      const song = h.name || 'Unknown';
+      songs[song] = (songs[song] || 0) + 1;
+      if (h.playedAt && h.playedAt > lastHeard) lastHeard = h.playedAt;
+    }
+    const topArtists = Object.entries(artists).sort((a, b) => b[1] - a[1])
+      .slice(0, 3).map(([name, count]) => ({ name, count }));
+    const topSongs = Object.entries(songs).sort((a, b) => b[1] - a[1])
+      .slice(0, 3).map(([name, count]) => ({ name, count }));
+    return {
+      user,
+      minutes: Math.round((st.total || 0) / 60),
+      plays: mine.length,
+      topArtists,
+      topSongs,
+      lastHeard,
+      months: st.months || {},
+    };
+  }).sort((a, b) => b.minutes - a.minutes || b.plays - a.plays);
+  res.json(rows.map((row, index) => ({ rank: index + 1, ...row })));
+});
+
+router.get('/admin/api/listener-history', requireAdmin, (req, res) => {
+  const user = String(req.query.user || '').trim();
+  if (!user) return res.status(400).json({ error: 'Missing ?user=' });
+  const lib = readJsonSafe(LIB_FILE, { history: [] });
+  const listens = readJsonSafe(LISTEN_FILE, {});
+  const mine = (lib.history || [])
+    .filter((h) => (h.user || 'guest') === user)
+    .sort((a, b) => (b.playedAt || 0) - (a.playedAt || 0))
+    .slice(0, 200)
+    .map((h) => ({
+      name: h.name || '',
+      artist: h.artist || '',
+      album: h.album || '',
+      art: h.art || null,
+      playedAt: h.playedAt || 0,
+      src: h.src || '',
+    }));
+  res.json({
+    user,
+    minutes: Math.round((listens[user]?.total || 0) / 60),
+    months: listens[user]?.months || {},
+    count: mine.length,
+    tracks: mine,
+  });
+});
+
+router.get('/admin/api/rewards', requireAdmin, (_req, res) => {
+  let store;
+  try {
+    store = readRewardsStore(path.join(DATA_DIR, 'rewards.json'));
+  } catch (error) {
+    process.stderr.write(`[auth] rewards read failed: ${error && error.message || error}\n`);
+    return res.status(503).json({ error: 'The reward store is unavailable.' });
+  }
+  const issued = (store.issued || []).slice()
+    .sort((a, b) => (b.at || 0) - (a.at || 0))
+    .slice(0, 200);
+  res.json(issued);
 });
 
 router.get('/admin/api/system', requireAdmin, (_req, res) => {

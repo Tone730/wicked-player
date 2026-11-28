@@ -326,6 +326,11 @@
           <thead><tr><th>User</th><th>Minutes</th><th>Plays</th><th>Top artists</th><th>This month</th></tr></thead>
           <tbody id="listenRows"></tbody>
         </table></div>
+        <div class="box" style="margin-top:16px">
+          <div class="boxhead"><h2>Top listeners</h2><span class="meta">leaderboard · all time</span><button class="abtn" data-act="csv-top-listeners">↓ CSV</button></div>
+          <table><thead><tr><th>#</th><th>Listener</th><th>Minutes</th><th>Plays</th><th>Top artists</th><th>Top songs</th><th>Last heard</th><th></th></tr></thead>
+          <tbody id="topListenRows"></tbody></table>
+        </div>
       </section>
 
       <!-- PREMIUM -->
@@ -358,6 +363,10 @@
         <div class="box" style="margin-top:16px">
           <div class="boxhead"><h2>Redemption log</h2></div>
           <table><thead><tr><th>Recipient</th><th>Type</th><th>From / code</th><th>Redeemed by</th><th>Days</th><th>Redeemed</th><th>Status</th></tr></thead><tbody id="premLogRows"></tbody></table>
+        </div>
+        <div class="box" style="margin-top:16px">
+          <div class="boxhead"><h2>Reward ledger</h2><span class="meta">every reward ever issued</span><button class="abtn" data-act="csv-rewards">↓ CSV</button></div>
+          <table><thead><tr><th>Code</th><th>User</th><th>Type</th><th>Reward</th><th>Issued by</th><th>Days</th><th>Issued</th><th>Status</th></tr></thead><tbody id="rewardRows"></tbody></table>
         </div>
       </section>
 
@@ -409,7 +418,27 @@ let S = { users:[], online:[], logins:[], activity:{events:[],byUser:{},totals:{
   usageLive:{rows:[],total:0,anon:0,auth:0,playing:0}, usageRecent:{rows:[]}, usageSummary:[], visitors:[],
   alerts:{alerts:[]}, logs:{rows:[]}, logFilter:'all',
   premium:{requests:[],active:[],redemptions:[]}, accessFilter:'all', activityFilter:'all',
+  topListeners:[], rewards:[],
   filters:{}, page:{}, range:{from:null,to:null}, auto:false, export:{}, discord:null };
+
+/* Rewards an admin can hand out. `premium` and `jackpot` are redeemed for the
+   listener immediately as a temporary subscription; everything else is issued
+   for the listener to claim themselves. */
+const ADMIN_REWARD_OPTIONS = [
+  {value:'badge',label:'Loyalty badge'},
+  {value:'bonus',label:'Bonus soundboard pack'},
+  {value:'shoutout',label:'Discord shoutout'},
+  {value:'skip',label:'5 skip boosters'},
+  {value:'skip10',label:'10 skip boosters'},
+  {value:'premium',label:'Premium — 30 days (redeemed now)'},
+  {value:'jackpot',label:'Jackpot — 7 days (redeemed now)'},
+  {value:'avatar',label:'Animated avatar frame — 30 days'},
+  {value:'eqboost',label:'EQ preset — 30 days'},
+  {value:'theme',label:'Custom theme — 30 days'},
+  {value:'playlist',label:'Extra playlist slot'},
+  {value:'doublexp',label:'Double XP — 1 hour'},
+  {value:'mystery',label:'Mystery box'},
+];
 
 async function api(path, body){
   const opt = body ? { method:'POST', credentials:'include', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body) } : { credentials:'include' };
@@ -427,7 +456,7 @@ function emptyRow(cols, text){ return `<tr><td colspan="${cols}" class="empty">$
 function matchRow(row, key){
   const q=(S.filters[key]||'').toLowerCase();
   if(q && !JSON.stringify(row).toLowerCase().includes(q)) return false;
-  const t=row.ts||row.at||row.createdAt||row.created||row.lastSeen||row.last||0;
+  const t=row.ts||row.at||row.createdAt||row.created||row.lastSeen||row.last||row.lastHeard||0;
   if(S.range.from && (!t || t<S.range.from)) return false;
   if(S.range.to && (!t || t>S.range.to+86400000-1)) return false;
   return true;
@@ -468,9 +497,12 @@ function exportCSV(name, rows, cols, label){
   setTimeout(()=>URL.revokeObjectURL(url),1000);
   toast(`Exported ${rows.length} ${label||'rows'}`);
 }
-function openDrawer(title, obj){
-  $('#drawerBody').innerHTML='<h3>'+esc(title)+'</h3><pre class="log">'+esc(JSON.stringify(obj,null,2))+'</pre>';
+function openDrawerHtml(title, html){
+  $('#drawerBody').innerHTML='<h3>'+esc(title)+'</h3>'+html;
   $('#drawerBack').classList.add('on');
+}
+function openDrawer(title, obj){
+  openDrawerHtml(title,'<pre class="log">'+esc(JSON.stringify(obj,null,2))+'</pre>');
 }
 function closeDrawer(){ $('#drawerBack').classList.remove('on'); }
 $('#drawerClose').onclick=closeDrawer;
@@ -507,15 +539,16 @@ async function loadAll(opts={}){
     safe(api('/admin/api/usage/recent'),()=>({rows:[]})), safe(api('/admin/api/usage/summary'),()=>[]),
     safe(api('/admin/api/visitors'),()=>[]), safe(api('/admin/api/alerts'),()=>({alerts:[]})),
     safe(api('/admin/api/logs'),()=>({rows:[]})),
+    safe(api('/admin/api/top-listeners'),()=>[],'topListeners'), safe(api('/admin/api/rewards'),()=>[],'rewards'),
     safe(api('/admin/api/premium-requests'),()=>[],'requests'), safe(api('/admin/api/premium-active'),()=>[],'active'), safe(api('/admin/api/redemptions'),()=>[],'redemptions'),
     safe(api('/auth/me'),()=>null),
   ];
   if(!opts.silent) jobs.push(safe(api('/admin/api/discord-app'),()=>null));
-  const [users,online,logins,activity,listening,system,cache,usageLive,usageRecent,usageSummary,visitors,alerts,logs,requests,active,redemptions,me,discord] = await Promise.all(jobs);
+  const [users,online,logins,activity,listening,system,cache,usageLive,usageRecent,usageSummary,visitors,alerts,logs,topListeners,rewards,requests,active,redemptions,me,discord] = await Promise.all(jobs);
   const keep = { accessFilter:S.accessFilter, activityFilter:S.activityFilter, logFilter:S.logFilter, filters:S.filters, page:S.page, range:S.range, auto:S.auto, export:S.export, discord: opts.silent ? S.discord : discord };
   S = { ...keep, users, online, logins, activity, listening, system, cache,
     usageLive, usageRecent, usageSummary, visitors, alerts, logs, failures,
-    premium:{requests,active,redemptions} };
+    premium:{requests,active,redemptions}, topListeners, rewards };
   if(me && me.user){ $('#adminName').textContent=me.user.username; $('#adminRole').textContent=me.user.role; }
   $('#updated').textContent='updated '+fmt(Date.now());
   renderAll();
@@ -574,6 +607,8 @@ function renderUsers(){
       : `<button class="abtn a" data-act="grant" data-user="${esc(u.username)}" data-days="30">Give 30d</button><button class="abtn a" data-act="grant" data-user="${esc(u.username)}" data-days="lifetime">Lifetime</button>`,
       `<button class="abtn" data-act="verify" data-user="${esc(u.username)}">${u.verified?'Unverify':'Verify'}</button>`,
       `<button class="abtn" data-act="badge" data-user="${esc(u.username)}">Badge</button>`,
+      `<button class="abtn a" data-act="give-reward" data-user="${esc(u.username)}">Give reward</button>`,
+      `<button class="abtn" data-act="history" data-user="${esc(u.username)}">History</button>`,
       u.banned?`<button class="abtn t" data-act="unban" data-user="${esc(u.username)}">Unban</button>`:`<button class="abtn d" data-act="ban" data-user="${esc(u.username)}">Ban</button>`,
       `<button class="abtn" data-act="role" data-user="${esc(u.username)}">Role</button>`,
       `<button class="abtn" data-act="password" data-user="${esc(u.username)}">Password</button>`,
@@ -624,6 +659,20 @@ function renderListening(){
     <td><b>${esc(x.user)}</b></td><td class="mono">${x.minutes||0}</td><td class="mono">${x.plays||0}</td>
     <td>${(x.topArtists||[]).map(a=>`<span class="pill n">${esc(a.name)} · ${a.count}</span>`).join(' ')||'<span class="muted">—</span>'}</td>
     <td class="mono muted">${Object.entries(x.months||{}).map(([m,v])=>m+': '+Math.round(v/60)+'m').join(', ')||'—'}</td></tr>`).join('') : emptyRow(5,'No listening stats yet');
+
+  const fail=S.failures||{};
+  const tops=(S.topListeners||[]).filter(x=>matchRow(x,'listening'));
+  S.export['top-listeners']=tops;
+  $('#topListenRows').innerHTML = fail.topListeners ? emptyRow(8,'Top listeners unavailable: '+fail.topListeners)
+    : tops.length ? tops.map(r=>`<tr>
+    <td class="mono">${r.rank||''}</td>
+    <td><b>${esc(r.user)}</b></td>
+    <td class="mono">${r.minutes||0}</td>
+    <td class="mono">${r.plays||0}</td>
+    <td>${(r.topArtists||[]).map(a=>`<span class="pill n">${esc(a.name)} · ${a.count}</span>`).join(' ')||'<span class="muted">—</span>'}</td>
+    <td>${(r.topSongs||[]).map(s=>`<span class="pill t">${esc(s.name)} · ${s.count}</span>`).join(' ')||'<span class="muted">—</span>'}</td>
+    <td class="mono">${r.lastHeard?ago(r.lastHeard):'—'}</td>
+    <td><button class="abtn" data-act="history" data-user="${esc(r.user)}">History</button></td></tr>`).join('') : emptyRow(8,'No listeners yet');
 }
 
 function renderPremium(){
@@ -656,6 +705,19 @@ function renderPremium(){
     <td class="mono">${esc(r.giftedBy||r.issuedBy||r.code||'—')}</td><td>${esc(r.redeemedBy||r.user||'—')}</td>
     <td class="mono">${esc(r.days||0)}</td>
     <td class="mono">${fmt(r.redeemedAt||r.at)}</td><td><span class="pill ${r.status==='redeemed'||r.status==='active'?'v':'n'}">${esc(r.status||'redeemed')}</span></td></tr>`).join('') : emptyRow(7,'No redemptions yet');
+
+  const rewards=(S.rewards||[]).filter(x=>matchRow(x,'premium'));
+  S.export.rewards=rewards;
+  $('#rewardRows').innerHTML = fail.rewards ? emptyRow(8,'Reward ledger unavailable: '+fail.rewards)
+    : rewards.length ? rewards.slice(0,120).map(r=>`<tr>
+    <td class="mono">${esc(r.code||'—')}</td>
+    <td><b>${esc(r.user||'—')}</b></td>
+    <td><span class="pill ${r.type==='premium'||r.type==='jackpot'?'v':'n'}">${esc(r.type||'—')}</span></td>
+    <td class="muted">${esc(r.label||'—')}</td>
+    <td class="muted">${esc(r.issuedBy||r.source||'—')}</td>
+    <td class="mono">${r.days||'—'}</td>
+    <td class="mono">${ago(r.at||r.redeemedAt)}</td>
+    <td><span class="pill ${r.status==='redeemed'||r.status==='active'?'v':'n'}">${esc(r.status||'issued')}</span></td></tr>`).join('') : emptyRow(8,'No rewards issued yet');
 }
 
 function renderSystem(){
@@ -784,6 +846,8 @@ document.addEventListener('click', async (e)=>{
         access:[{key:'user',label:'User'},{key:'type',label:'Type'},{key:'at',label:'When',get:x=>fmt(x.at||x.created)},{key:'ip',label:'IP'}],
         activity:[{key:'user',label:'User'},{key:'type',label:'Type'},{key:'at',label:'When',get:x=>fmt(x.at)},{key:'title',label:'Detail',get:x=>x.title||x.detail||''}],
         listening:[{key:'user',label:'User'},{key:'minutes',label:'Minutes'},{key:'plays',label:'Plays'},{key:'topArtists',label:'Top artists',get:x=>(x.topArtists||[]).map(a=>a.name).join(', ')}],
+        'top-listeners':[{key:'rank',label:'Rank'},{key:'user',label:'Listener'},{key:'minutes',label:'Minutes'},{key:'plays',label:'Plays'},{key:'topArtists',label:'Top artists',get:x=>(x.topArtists||[]).map(a=>a.name).join(', ')},{key:'topSongs',label:'Top songs',get:x=>(x.topSongs||[]).map(s=>s.name).join(', ')},{key:'lastHeard',label:'Last heard',get:x=>fmt(x.lastHeard)}],
+        rewards:[{key:'code',label:'Code'},{key:'user',label:'User'},{key:'type',label:'Type'},{key:'label',label:'Reward'},{key:'issuedBy',label:'Issued by'},{key:'days',label:'Days'},{key:'at',label:'Issued',get:x=>fmt(x.at)},{key:'status',label:'Status'}],
         premium:[{key:'user',label:'Recipient'},{key:'kind',label:'Type'},{key:'from',label:'From / code',get:x=>x.giftedBy||x.issuedBy||x.code||''},{key:'redeemedBy',label:'Redeemed by',get:x=>x.redeemedBy||x.user||''},{key:'days',label:'Days'},{key:'redeemedAt',label:'Redeemed',get:x=>fmt(x.redeemedAt||x.at)},{key:'status',label:'Status'}],
         errors:[{key:'at',label:'When',get:x=>fmt(x.at)},{key:'kind',label:'Kind'},{key:'message',label:'Message'}],
         security:[{key:'at',label:'When',get:x=>fmt(x.at)},{key:'event',label:'Event'},{key:'actor',label:'Actor'},{key:'detail',label:'Detail'}],
@@ -838,6 +902,30 @@ document.addEventListener('click', async (e)=>{
       ],async v=>{ await api('/admin/api/premium-request/decide',{user,decision:'approve',days:v.days}); await loadAll(); toast('Premium approved'); });
     }
     if(a==='deny'){ await api('/admin/api/premium-request/decide',{user,decision:'deny'}); await loadAll(); return toast('Request denied'); }
+    if(a==='give-reward'){
+      const u=user||$('#grantUser')?.value?.trim();
+      if(!u) throw new Error('Enter a username');
+      return showForm('Give reward to '+u,[
+        {name:'type',label:'Reward',value:'badge',options:ADMIN_REWARD_OPTIONS},
+      ],async v=>{
+        const r=await api('/api/admin/reward/issue',{user:u,type:v.type});
+        await loadAll();
+        const rw=r.reward||{};
+        const auto=rw.type==='premium'||rw.type==='jackpot';
+        toast(auto?('Premium given to '+u+' — redeemed now')
+                   :('Reward issued to '+u+' — code '+(rw.code||'')));
+      });
+    }
+    if(a==='history'){
+      const d=await api('/admin/api/listener-history?user='+encodeURIComponent(user));
+      const tracks=d.tracks||[];
+      openDrawerHtml('Listening history · '+user,
+        `<div class="note">${d.count||0} plays · ${d.minutes||0} minutes</div>
+         <table><thead><tr><th>When</th><th>Track</th><th>Artist</th></tr></thead><tbody>${
+           tracks.length?tracks.map(t=>`<tr><td class="mono" title="${esc(fmt(t.playedAt))}">${ago(t.playedAt)}</td><td>${esc(t.name||'—')}</td><td class="muted">${esc(t.artist||'—')}</td></tr>`).join('')
+             :'<tr><td colspan="3" class="empty">No plays recorded</td></tr>'}</tbody></table>`);
+      return;
+    }
     if(a==='ban'){
       return showForm('Ban '+user,[
         {name:'reason',label:'Reason',placeholder:'rule violation'},

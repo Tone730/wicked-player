@@ -157,7 +157,15 @@ function redeemPremiumReward(options = {}) {
     throw new PremiumRedemptionError(409, 'REWARD_USED', 'This premium reward was already redeemed');
   }
 
-  const days = durationFor({ type }, null);
+  /* An admin grant may name the duration explicitly. Only the two supported
+     durations are accepted, so a malformed request can never create an
+     entitlement of an arbitrary length. A listening reward keeps its own
+     duration (jackpot 7 days, premium 30 days). */
+  const requestedDays = Number(options.days);
+  const days = durationFor({
+    type,
+    days: requestedDays === 7 || requestedDays === 30 ? requestedDays : 0,
+  }, null);
   const granted = grantPremiumDays(community.profiles, user, days, `reward:${rewardCode}`, now);
   const redemption = commitRedemption(community, {
     id,

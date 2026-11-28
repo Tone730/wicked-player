@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { clampBounds, sanitizePlayerState, formatTime, mergeOverlaySettings } = require('../overlay-state.js');
+const { clampBounds, sanitizePlayerState, formatTime, mergeOverlaySettings, OVERLAY_SKINS } = require('../overlay-state.js');
 
 const DISPLAYS = [
   { workArea: { x: 0, y: 0, width: 1920, height: 1040 } },
@@ -81,4 +81,13 @@ test('mergeOverlaySettings fills defaults and sanitizes', () => {
   assert.strictEqual(m2.compact, true);
   assert.strictEqual(m2.volume, 1);
   assert.strictEqual(m2.bounds.width, 400);
+});
+
+test('mergeOverlaySettings rejects an unknown skin', () => {
+  /* A broken settings file must not leave the overlay unstyled. */
+  assert.strictEqual(mergeOverlaySettings({ skin: 'neon-hacker' }).skin, 'winamp');
+  assert.strictEqual(mergeOverlaySettings({ skin: 42 }).skin, 'winamp');
+  for (const skin of OVERLAY_SKINS) {
+    assert.strictEqual(mergeOverlaySettings({ skin: skin }).skin, skin);
+  }
 });

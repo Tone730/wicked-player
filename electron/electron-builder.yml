@@ -11,6 +11,10 @@ npmRebuild: false
 files:
   - main.js
   - preload.js
+  # The external overlay is a local page: it must ship with the installer or
+  # the overlay window shows nothing at all.
+  - overlay.html
+  - overlay-state.js
   - icon.png
   - node_modules/**/*
 

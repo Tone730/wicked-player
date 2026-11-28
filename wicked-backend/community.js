@@ -14,7 +14,12 @@ const LIB_FILE = path.join(__dirname, 'data', 'library.json');
 /* ---------- shared validation helpers ---------- */
 const NAME_RE = /^[a-zA-Z0-9_.-]{2,20}$/;
 const RESERVED_NAMES = new Set(['admin', 'administrator', 'root', 'system', 'me', 'general', 'undefined', 'null']);
-const knownAccount = (n) => NAME_RE.test(String(n || '')) && !RESERVED_NAMES.has(String(n)) && !!auth.users[String(n)];
+/* The real admin account keeps its profile visible: it is a normal account
+   with a public profile, and hiding it left the owner's own tags, banner and
+   badges unrendered. Every other reserved name stays hidden. */
+const ADMIN_ACCOUNT = String(process.env.ADMIN_USER || 'admin');
+const knownAccount = (n) => NAME_RE.test(String(n || '')) && !!auth.users[String(n)]
+  && (!RESERVED_NAMES.has(String(n)) || String(n) === ADMIN_ACCOUNT);
 function cleanText(v, max) {
   return typeof v === 'string' ? v.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, max) : '';
 }
@@ -49,7 +54,12 @@ const THEME_PRESETS = ['midnight', 'aurora', 'sunset', 'mono', 'violet-dusk', 'm
 const AVATAR_FRAMES = ['none', 'neon', 'gold', 'prism', 'ember', 'galaxy', 'holo', 'orbit', 'cyber'];
 const PROFILE_EFFECTS = ['none', 'glow', 'shimmer', 'rainbow', 'aurora', 'sparkles', 'particles', 'waves', 'nebula'];
 const TAG_STYLES = ['solid', 'outline', 'glass', 'gradient'];
-const TAG_ANIMS = ['none', 'pulse', 'glow', 'rainbow', 'marquee', 'bounce', 'flicker', 'typewriter', 'glitch', 'wave'];
+/* Every tag animation that has a style rule. The app's own profile editor
+   offers shimmer/rainbow/pulse/neon/gold/fire/ice/toxic/candy, the profile
+   studio offers glow/marquee/bounce/flicker/typewriter/glitch/wave. Both sets
+   are accepted so a saved animation is never silently reset to "none". */
+const TAG_ANIMS = ['none', 'pulse', 'glow', 'rainbow', 'marquee', 'bounce', 'flicker', 'typewriter', 'glitch', 'wave',
+  'shimmer', 'neon', 'gold', 'fire', 'ice', 'toxic', 'candy'];
 const BANNER_ANIMS = ['none', 'pan', 'parallax', 'pulse', 'float', 'zoom'];
 const BACKGROUND_ANIMS = ['none', 'pan', 'zoom', 'float', 'drift'];
 const CARD_SHAPES = ['rounded', 'squircle', 'sharp'];
