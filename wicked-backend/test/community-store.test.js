@@ -46,7 +46,14 @@ test('a document with a null profile map is rejected instead of normalized away'
 test('a document with a corrupt premium section is rejected by every writer', () => {
   const { dir, store } = tempStore({ profiles: {}, premiumRedemptions: [] });
   assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);
-  assert.equal(store.save({ profiles: {} }), false);
+  assert.throws(() => store.mutate((d) => { d.profiles.bob = {}; }), (error) => error instanceof CommunityStoreError);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a document with a corrupt chat section is rejected by every writer', () => {
+  const { dir, store } = tempStore({ profiles: {}, chat: null });
+  assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);
+  assert.throws(() => store.mutate((d) => { d.profiles.bob = {}; }), (error) => error instanceof CommunityStoreError);
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -56,14 +63,32 @@ test('a profile that is not a plain object is rejected', () => {
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('a null profile is rejected instead of being replaced', () => {
+  const { dir, store } = tempStore({ profiles: { alice: null } });
+  assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a corrupt receipt row is rejected', () => {
+  const { dir, store } = tempStore({ profiles: {}, premiumRedemptions: { x: 'nope' } });
+  assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a broken document is never overwritten with an empty one', () => {
   const { dir, file, store } = tempStore({ profiles: { alice: [] } });
   const before = fs.readFileSync(file, 'utf8');
   assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);
   assert.throws(() => store.mutate((d) => { d.profiles.bob = {}; }), (error) => error instanceof CommunityStoreError);
-  /* A direct save must not replace the broken document either. */
-  assert.equal(store.save({ profiles: {} }), false);
   assert.equal(fs.readFileSync(file, 'utf8'), before);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('the store has no snapshot write path', () => {
+  const { dir, store } = tempStore({ profiles: {} });
+  /* A snapshot write is what allowed a stale document to be written back.
+     The store must not offer one. */
+  assert.equal(typeof store.save, 'undefined');
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
@@ -86,6 +111,30 @@ test('a mutation reloads the current document so a committed grant survives', ()
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('a stale document read before a grant can never be written back', () => {
+  const { dir, file, store } = tempStore({ profiles: {}, premiumRedemptions: {} });
+  /* A route reads the document... */
+  const stale = store.load();
+  /* ...another request commits a grant... */
+  store.mutate((d) => {
+    d.profiles.alice = { premium: true, premiumUntil: 4242 };
+    d.premiumRedemptions['code:x'] = { id: 'code:x', kind: 'code', user: 'alice' };
+  });
+  /* ...and the first route changes its stale copy. The mutation reloads the
+     current document, so the grant and receipt survive. */
+  store.mutate((d) => {
+    d.profiles.bob = { bio: 'hello' };
+  });
+  const after = JSON.parse(fs.readFileSync(file, 'utf8'));
+  assert.equal(after.profiles.alice.premium, true);
+  assert.equal(after.profiles.alice.premiumUntil, 4242);
+  assert.ok(after.premiumRedemptions['code:x']);
+  assert.equal(after.profiles.bob.bio, 'hello');
+  /* The stale snapshot is still stale: it was never written. */
+  assert.equal(stale.profiles.alice, undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a chat write does not roll back a committed premium grant', () => {
   const { dir, file, store } = tempStore({ profiles: {}, chat: { general: [] } });
   store.mutate((d) => {
@@ -102,14 +151,14 @@ test('a chat write does not roll back a committed premium grant', () => {
 
 test('a failed write is reported instead of being swallowed', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'wp-comm-'));
-  const file = path.join(dir, 'community.json');
-  fs.writeFileSync(file, JSON.stringify({ profiles: {} }));
+  /* The parent of the store file is a regular file, so the read finds no
+     document but the atomic write cannot create its temporary file. */
+  const blocker = path.join(dir, 'blocker');
+  fs.writeFileSync(blocker, 'not a directory');
+  const file = path.join(blocker, 'community.json');
   const errors = [];
   const store = createCommunityStore(file, (error) => errors.push(error));
-  /* Replace the file with a directory so the atomic write cannot succeed. */
-  fs.rmSync(file);
-  fs.mkdirSync(file);
-  assert.equal(store.save({ profiles: {} }), false);
+  assert.throws(() => store.mutate((d) => { d.profiles.alice = {}; }), (error) => error instanceof CommunityStoreError);
   assert.equal(errors.length, 1);
   fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -122,5 +171,22 @@ test('a mutation that cannot be written raises instead of reporting success', ()
   fs.rmSync(file);
   fs.mkdirSync(file);
   assert.throws(() => store.mutate((d) => { d.profiles.alice = {}; }), (error) => error instanceof CommunityStoreError);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('a mutation that throws leaves the document untouched', () => {
+  const { dir, file, store } = tempStore({ profiles: { alice: {} } });
+  const before = fs.readFileSync(file, 'utf8');
+  assert.throws(() => store.mutate((d) => {
+    d.profiles.bob = { bio: 'never written' };
+    throw new Error('refused');
+  }), /refused/);
+  assert.equal(fs.readFileSync(file, 'utf8'), before);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('an asynchronous change is refused so two writers cannot interleave', () => {
+  const { dir, store } = tempStore({ profiles: {} });
+  assert.throws(() => store.mutate(async (d) => { d.profiles.alice = {}; }), (error) => error instanceof CommunityStoreError);
   fs.rmSync(dir, { recursive: true, force: true });
 });

@@ -43,9 +43,17 @@ try {
   console.log('load threw:', error.name, error.status);
 }
 
-const saved = community.save({ profiles: {} });
+/* The store has no snapshot write path any more: the only way to write is a
+   mutation, and a mutation on a corrupt document must raise and leave the
+   file untouched. */
+let mutateThrew = false;
+try {
+  community.mutate((d) => { d.profiles.listener = { premium: false }; });
+} catch (error) {
+  mutateThrew = true;
+  console.log('mutate threw:', error.name, error.status);
+}
 const after = fs.readFileSync(commFile, 'utf8');
-console.log('save returned:', saved);
 console.log('file unchanged:', before === after);
 
 fs.rmSync(commFile);
@@ -68,7 +76,7 @@ console.log('committed grant survived a later write:', grantSurvived);
 
 fs.rmSync(scratch, { recursive: true, force: true });
 
-if (!loadThrew || saved !== false || before !== after || !grantSurvived) {
+if (!loadThrew || !mutateThrew || before !== after || !grantSurvived) {
   console.error('FAIL: the community store was not handled fail-closed');
   process.exit(1);
 }

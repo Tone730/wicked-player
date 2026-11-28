@@ -5,68 +5,23 @@
    syntactically valid but structurally broken document (for example
    "profiles": []) must never be treated as an empty store: the readers below
    reject it so the request fails closed instead of silently dropping a grant
-   that was already reported as successful. */
+   that was already reported as successful.
 
-const { readJSONStrict, atomicWriteJSON } = require('./store');
+   The community document is validated with the canonical community schema in
+   lib/community-schema.js, so every reader and every writer of that document
+   agrees on what a valid document looks like. */
 
-class PremiumStoreError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'PremiumStoreError';
-    this.status = 503;
-    this.code = 'STORE_UNAVAILABLE';
-  }
-}
+const { readJSONStrict } = require('./store');
+const {
+  CommunityStoreError,
+  initializeCommunityDocument,
+  isPlainObject,
+  validateCommunityDocument,
+} = require('./community-schema');
 
-function isPlainObject(value) {
-  return !!value && typeof value === 'object' && !Array.isArray(value);
-}
-
-/* Community sections that must always be plain maps. A missing section is
-   initialized for migration; a section that exists with the wrong shape is a
-   corrupt store and raises instead. A section that is present but null is
-   corruption, not an empty store, so it raises as well. */
-const COMMUNITY_MAP_SECTIONS = ['profiles', 'premiumRedemptions', 'premiumCodeRedemptions', 'giftRequests'];
-
-function normalizeCommunityState(value) {
-  if (!isPlainObject(value)) {
-    throw new PremiumStoreError('The community store has an invalid shape.');
-  }
-  for (const key of COMMUNITY_MAP_SECTIONS) {
-    const section = value[key];
-    if (section === undefined) {
-      value[key] = {};
-      continue;
-    }
-    if (section === null) {
-      throw new PremiumStoreError(`The community store section '${key}' is null.`);
-    }
-    if (!isPlainObject(section)) {
-      throw new PremiumStoreError(`The community store section '${key}' has an invalid shape.`);
-    }
-  }
-  /* Every profile must be a plain object. A profile that is an array or a
-     primitive would lose the granted entitlement when the document is
-     serialized: the receipt would be committed and the request would report
-     success while the premium itself disappeared. */
-  for (const [name, profile] of Object.entries(value.profiles)) {
-    if (!isPlainObject(profile)) {
-      throw new PremiumStoreError(`The community profile '${name}' has an invalid shape.`);
-    }
-  }
-  return value;
-}
-
-function readCommunityStore(file) {
-  let raw;
-  try {
-    raw = readJSONStrict(file, null);
-  } catch (error) {
-    throw new PremiumStoreError(`The community store could not be read: ${error && error.message || error}`);
-  }
-  if (raw === null || raw === undefined) return normalizeCommunityState({ profiles: {} });
-  return normalizeCommunityState(raw);
-}
+/* The premium routes and the community routes report the same failure, so
+   they catch the same error class. */
+const PremiumStoreError = CommunityStoreError;
 
 function readRewardsStore(file) {
   let raw;
@@ -111,18 +66,38 @@ function readCodesStore(file) {
   return raw;
 }
 
+function readCommunityStore(file) {
+  let raw;
+  try {
+    raw = readJSONStrict(file, null);
+  } catch (error) {
+    throw new PremiumStoreError(`The community store could not be read: ${error && error.message || error}`);
+  }
+  if (raw === null || raw === undefined) raw = { profiles: {} };
+  return initializeCommunityDocument(raw);
+}
+
 /* One place for every authoritative premium write, so a failed read can never
-   be turned into an empty document on disk. */
-function writeCommunityStore(file, state) {
-  return atomicWriteJSON(file, normalizeCommunityState(state));
+   be turned into an empty document on disk. The community document itself is
+   written through lib/community-store.js, which reloads the current document
+   before every write; there is deliberately no snapshot write helper here. */
+function readCommunityStore(file) {
+  let raw;
+  try {
+    raw = readJSONStrict(file, null);
+  } catch (error) {
+    throw new PremiumStoreError(`The community store could not be read: ${error && error.message || error}`);
+  }
+  if (raw === null || raw === undefined) raw = { profiles: {} };
+  return initializeCommunityDocument(raw);
 }
 
 module.exports = {
   PremiumStoreError,
   isPlainObject,
-  normalizeCommunityState,
+  normalizeCommunityState: initializeCommunityDocument,
   readCommunityStore,
   readRewardsStore,
   readCodesStore,
-  writeCommunityStore,
+  validateCommunityDocument,
 };

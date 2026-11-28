@@ -36,8 +36,8 @@ function grantPremiumDays(profiles, name, days, source, now = Date.now()) {
   const existing = profiles[name];
   /* A profile that is not a plain object would lose the entitlement when the
      document is serialized, so the grant is refused before anything is
-     committed. */
-  if (existing !== undefined && existing !== null && !isPlainObject(existing)) {
+     committed. A missing profile is created; a null profile is corruption. */
+  if (existing !== undefined && !isPlainObject(existing)) {
     throw new PremiumStoreError(`The community profile '${name}' has an invalid shape.`);
   }
   const profile = existing || {};

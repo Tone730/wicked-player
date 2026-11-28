@@ -29,6 +29,7 @@ const {
   readCodesStore,
   readRewardsStore,
 } = require('./lib/premium-store');
+const { createCommunityStore } = require('./lib/community-store');
 const referralRewards = require('./lib/referral-rewards');
 
 const DATA_DIR = path.join(__dirname, 'data');
@@ -285,16 +286,20 @@ router.post('/auth/register', (req, res) => {
   }
   /* New accounts get a real community profile immediately — otherwise their
      public profile 404s until the first manual profile save. A corrupt
-     community document is never rewritten: the account is created and the
-     bootstrap is retried later instead of erasing the stored profiles. */
+     community document is never rewritten: the account is rolled back and the
+     registration is refused, so an account never exists without the profile
+     that the community document is expected to hold. */
   try {
-    const comm = readCommunityStrict();
-    if (!comm.profiles[username]) {
-      comm.profiles[username] = { friends: [], requests: [], outgoing: [], createdAt: Date.now() };
-      atomicWriteJSON(COMM_FILE, comm);
-    }
+    mutateCommunity((comm) => {
+      if (!comm.profiles[username]) {
+        comm.profiles[username] = { friends: [], requests: [], outgoing: [], createdAt: Date.now() };
+      }
+    });
   } catch (e) {
     process.stderr.write(`[auth] profile bootstrap failed for ${username}: ${e && e.message || e}\n`);
+    delete users[username];
+    saveUsers();
+    return res.status(503).json({ error: 'Could not create your profile. Please try again.' });
   }
   const token = createSession(username, req);
   res.setHeader('Set-Cookie', `${COOKIE}=${token}; Path=/; HttpOnly; SameSite=Lax; ${SECURE_COOKIE}Max-Age=2592000`);
@@ -434,27 +439,16 @@ router.get('/api/online-users', (_req, res) => {
 router.post('/api/presence/np', (req, res) => {
   const u = userFromReq(req);
   if (!u) return res.status(401).json({ error: 'Login required', auth: true });
-  let comm;
-  try {
-    comm = readCommunityStrict();
-  } catch (error) {
-    process.stderr.write(`[auth] presence read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: 'Presence is unavailable right now.' });
-  }
-  const prof = comm.profiles[u.username] || {};
-  prof.np = {
-    title: String((req.body && req.body.title) || '').slice(0, 120),
-    artist: String((req.body && req.body.artist) || '').slice(0, 120),
-    playing: !!(req.body && req.body.playing),
-    at: Date.now(),
-  };
-  comm.profiles[u.username] = prof;
-  try {
-    atomicWriteJSON(COMM_FILE, comm);
-  } catch (error) {
-    process.stderr.write(`[auth] presence save failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: 'Presence could not be saved.' });
-  }
+  mutateCommunity((comm) => {
+    const prof = comm.profiles[u.username] || {};
+    prof.np = {
+      title: String((req.body && req.body.title) || '').slice(0, 120),
+      artist: String((req.body && req.body.artist) || '').slice(0, 120),
+      playing: !!(req.body && req.body.playing),
+      at: Date.now(),
+    };
+    comm.profiles[u.username] = prof;
+  });
   res.json({ ok: true });
 });
 
@@ -466,12 +460,39 @@ router.post('/api/presence/np', (req, res) => {
 function readJsonSafe(file, fallback) {
   return readJSON(file, fallback);
 }
+/* The premium request queue is the admin's work list. It is read and written
+   through one pair of helpers so a failed write is reported instead of being
+   swallowed, and so a request can never be stranded in a half-decided state. */
+const PREMIUM_REQUESTS_FILE = path.join(DATA_DIR, "premium-requests.json");
+function readPremiumRequests() {
+  const rows = readJsonSafe(PREMIUM_REQUESTS_FILE, []);
+  return Array.isArray(rows) ? rows : [];
+}
+function savePremiumRequests(rows) {
+  try {
+    fs.writeFileSync(PREMIUM_REQUESTS_FILE, JSON.stringify(rows.slice(0, 100), null, 2));
+    return true;
+  } catch (error) {
+    process.stderr.write(`[auth] premium request save failed: ${error && error.message || error}\n`);
+    return false;
+  }
+}
 /* Authoritative stores must fail closed: a corrupt community file may never be
    replaced with an empty document by a redemption request. The store reader
    also validates the document shape, so a structurally broken file (for
    example "profiles": []) is rejected instead of silently dropping a grant. */
 function readCommunityStrict() {
   return readCommunityStore(COMM_FILE);
+}
+/* The one write path for the community document. Every writer mutates the
+   current document and writes it atomically, so a snapshot that was read
+   earlier can never roll back a premium grant or a redemption receipt that
+   another request committed in the meantime. */
+const communityStore = createCommunityStore(COMM_FILE, (error) => {
+  process.stderr.write(`[auth] community store write failed: ${error && error.message || error}\n`);
+});
+function mutateCommunity(fn) {
+  return communityStore.mutate(fn);
 }
 function appendActivity(type, req, extra) {
   const u = userFromReq(req);
@@ -591,11 +612,9 @@ router.post("/api/reward/redeem", (req, res) => {
   if (!code) return res.status(400).json({ error: "Enter your code" });
 
   let codes;
-  let comm;
   let rewardStore;
   try {
     codes = readCodesStore(CODES_FILE);
-    comm = readCommunityStrict();
     rewardStore = readRewardsStore(path.join(DATA_DIR, 'rewards.json'));
   } catch (error) {
     process.stderr.write(`[auth] premium code read failed: ${error && error.message || error}\n`);
@@ -615,14 +634,19 @@ router.post("/api/reward/redeem", (req, res) => {
         days: reward.type === 'jackpot' ? 7 : 30,
       };
     }
-    result = redeemPremiumCode({
+    /* The community document commits the grant, receipt, and code-consumption
+       marker together in one atomic write, so a successful response never
+       leaves a reusable premium code behind. The current document is reloaded
+       inside the mutation, so a grant that another request committed in the
+       meantime is never rolled back. */
+    result = mutateCommunity((comm) => redeemPremiumCode({
       community: comm,
       codes,
       code,
       user: u.username,
       id: crypto.randomUUID(),
       hints,
-    });
+    }));
   } catch (error) {
     if (error instanceof PremiumRedemptionError) {
       return res.status(error.status).json({ error: error.message, code: error.code });
@@ -632,18 +656,6 @@ router.post("/api/reward/redeem", (req, res) => {
       return res.status(503).json({ error: "The redemption store is unavailable. Please try again." });
     }
     throw error;
-  }
-
-  if (!result.idempotent) {
-    /* The community document commits the grant, receipt, and code-consumption
-       marker together. A successful response therefore never leaves a reusable
-       premium code behind. */
-    try {
-      atomicWriteJSON(COMM_FILE, comm);
-    } catch (error) {
-      process.stderr.write(`[auth] premium code save failed: ${error && error.message || error}\n`);
-      return res.status(503).json({ error: "The redemption could not be saved. Please try again." });
-    }
   }
 
   /* Keep the legacy codes mirror current for older tooling. The community
@@ -711,18 +723,14 @@ router.post('/api/premium/gift', (req, res) => {
   if (!requestId || !/^[A-Za-z0-9_-]{8,64}$/.test(requestId)) {
     return res.status(400).json({ error: 'Invalid gift request id', code: 'INVALID_REQUEST_ID' });
   }
-  let comm;
-  try {
-    comm = readCommunityStrict();
-  } catch (error) {
-    process.stderr.write(`[auth] premium gift read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: 'The gift store is unavailable. Please try again.' });
-  }
-  comm.profiles = comm.profiles || {};
-
   let result;
   try {
-    result = redeemPremiumGift({
+    /* The grant, the global receipt, the sender receipt, and the recipient
+       receipt are committed in one atomic write of the current community
+       document. The mutation reloads the document first, so a premium grant
+       or receipt that another request committed in the meantime is never
+       rolled back by this gift. */
+    result = mutateCommunity((comm) => redeemPremiumGift({
       community: comm,
       users,
       sender: u.username,
@@ -730,7 +738,7 @@ router.post('/api/premium/gift', (req, res) => {
       days,
       id: crypto.randomUUID(),
       requestId,
-    });
+    }));
   } catch (error) {
     if (error instanceof GiftError) {
       return res.status(error.status).json({ error: error.message, code: error.code });
@@ -743,13 +751,6 @@ router.post('/api/premium/gift', (req, res) => {
   }
 
   if (!result.idempotent) {
-    try {
-      atomicWriteJSON(COMM_FILE, comm);
-    } catch (error) {
-      process.stderr.write(`[auth] premium gift save failed: ${error && error.message || error}\n`);
-      return res.status(503).json({ error: 'The gift could not be saved. Please try again.' });
-    }
-
     /* These mirrors are best-effort telemetry. The authoritative receipt is the
        giftedTo record committed above with the premium grant. */
     logRedemption(result.redemption);
@@ -834,85 +835,76 @@ router.post('/api/referrals/apply', (req, res) => {
   if (me.referredBy) return res.status(409).json({ error: 'You already used a referral code' });
   const ref = users[owner];
 
-  /* The community document is read before anything is counted: a corrupt store
-     must not leave a referral recorded without its premium reward. */
-  let comm;
-  try {
-    comm = readCommunityStrict();
-  } catch (error) {
-    process.stderr.write(`[auth] referral premium read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: 'The referral store is unavailable. Please try again.' });
-  }
-
   const previousCount = Number(ref.referralCount) || 0;
   const count = previousCount + 1;
   const now = Date.now();
+  /* The referral is recorded in the account mirror first. If the premium
+     grant cannot be committed the mirror is rolled back below, so the
+     referral is never acknowledged without its reward. */
+  ref.referralCount = count;
+  me.referredBy = owner;
   /* The committed receipts are the source of truth for which referral
      thresholds were already granted. The thresholds are counted as distinct
      reward levels, not as receipt rows: a legacy receipt pair for the same
      threshold must not shift the next threshold and permanently skip a
      reward. */
-  const grantedThresholds = referralRewards.grantedReferralThresholds(comm.premiumRedemptions, owner);
-  const missing = referralRewards.missingReferralThresholds(grantedThresholds, count);
-
-  ref.referralCount = count;
-  me.referredBy = owner;
-
-  const receipts = [];
-  for (const threshold of missing) {
-    /* The receipt id is keyed by the threshold, not by the referral count, so
-       the same threshold can never be paid twice even when the count is
-       restored and the request is retried. */
-    const redemptionId = referralRewards.referralRedemptionId(owner, threshold);
-    if (comm.premiumRedemptions[redemptionId]) {
-      grantedThresholds.add(threshold);
-      continue;
-    }
-    const granted = grantPremiumDays(comm.profiles, owner, 7, `referral:${threshold * 3}`, now);
-    const receipt = {
-      id: redemptionId,
-      kind: 'referral',
-      user: owner,
-      redeemedBy: owner,
-      issuedBy: `referral:${threshold * 3}`,
-      code: `referral:${threshold * 3}`,
-      days: 7,
-      at: now,
-      redeemedAt: now,
-      status: 'redeemed',
-      autoRedeemed: true,
-      until: granted.until,
-      source: `referral:${threshold * 3}`,
-      threshold,
-    };
-    comm.premiumRedemptions[redemptionId] = receipt;
-    grantedThresholds.add(threshold);
-    receipts.push(receipt);
+  let receipts = [];
+  let grantedLevels = 0;
+  try {
+    grantedLevels = mutateCommunity((comm) => {
+      const grantedThresholds = referralRewards.grantedReferralThresholds(comm.premiumRedemptions, owner);
+      const missing = referralRewards.missingReferralThresholds(grantedThresholds, count);
+      const created = [];
+      for (const threshold of missing) {
+        /* The receipt id is keyed by the threshold, not by the referral count, so
+           the same threshold can never be paid twice even when the count is
+           restored and the request is retried. */
+        const redemptionId = referralRewards.referralRedemptionId(owner, threshold);
+        if (comm.premiumRedemptions[redemptionId]) {
+          grantedThresholds.add(threshold);
+          continue;
+        }
+        const granted = grantPremiumDays(comm.profiles, owner, 7, `referral:${threshold * 3}`, now);
+        const receipt = {
+          id: redemptionId,
+          kind: 'referral',
+          user: owner,
+          redeemedBy: owner,
+          issuedBy: `referral:${threshold * 3}`,
+          code: `referral:${threshold * 3}`,
+          days: 7,
+          at: now,
+          redeemedAt: now,
+          status: 'redeemed',
+          autoRedeemed: true,
+          until: granted.until,
+          source: `referral:${threshold * 3}`,
+          threshold,
+        };
+        comm.premiumRedemptions[redemptionId] = receipt;
+        grantedThresholds.add(threshold);
+        created.push(receipt);
+      }
+      receipts = created;
+      return grantedThresholds.size;
+    });
+  } catch (error) {
+    process.stderr.write(`[auth] referral premium save failed: ${error && error.message || error}\n`);
+    /* Roll the referral back so the same code can be retried cleanly. */
+    ref.referralCount = previousCount;
+    delete me.referredBy;
+    return res.status(503).json({ error: 'The referral reward could not be saved. Please try again.' });
   }
-
-  if (receipts.length) {
-    try {
-      /* The grant and its receipt land in one community write, and a lifetime
-         recipient keeps lifetime instead of being downgraded to 7 days. */
-      atomicWriteJSON(COMM_FILE, comm);
-    } catch (error) {
-      process.stderr.write(`[auth] referral premium save failed: ${error && error.message || error}\n`);
-      /* Roll the referral back so the same code can be retried cleanly. */
-      ref.referralCount = previousCount;
-      delete me.referredBy;
-      return res.status(503).json({ error: 'The referral reward could not be saved. Please try again.' });
-    }
-    for (const receipt of receipts) {
-      logRedemption(receipt);
-      appendActivity('referral-reward', req, {
-        owner, threshold: receipt.threshold, redemptionId: receipt.id, status: 'redeemed',
-      });
-      try { if (premiumRedemptionEmitter) premiumRedemptionEmitter(receipt); } catch {}
-    }
+  for (const receipt of receipts) {
+    logRedemption(receipt);
+    appendActivity('referral-reward', req, {
+      owner, threshold: receipt.threshold, redemptionId: receipt.id, status: 'redeemed',
+    });
+    try { if (premiumRedemptionEmitter) premiumRedemptionEmitter(receipt); } catch {}
   }
   /* The mirror always follows the committed receipts, so a restart can never
      re-pay a threshold that was already granted. */
-  ref.referralRewarded = Math.max(Number(ref.referralRewarded) || 0, grantedThresholds.size);
+  ref.referralRewarded = Math.max(Number(ref.referralRewarded) || 0, grantedLevels);
 
   if (!saveUsers()) {
     /* The premium receipt is authoritative. If the account mirror could not be
@@ -933,12 +925,16 @@ router.post("/api/premium/request", (req, res) => {
   const u = userFromReq(req);
   if (!u) return res.status(401).json({ error: "Login required", auth: true });
   const msg = String(req.body.message || "").slice(0, 200);
-  const reqs = readJsonSafe(path.join(DATA_DIR, "premium-requests.json"), []);
+  const reqs = readPremiumRequests();
   if (reqs.find(function (r) { return r.user === u.username && r.status === "pending"; })) {
     return res.status(409).json({ error: "You already have a pending request" });
   }
-  reqs.unshift({ user: u.username, message: msg, at: Date.now(), status: "pending" });
-  fs.writeFileSync(path.join(DATA_DIR, "premium-requests.json"), JSON.stringify(reqs.slice(0, 100), null, 2));
+  /* The request carries its own id so the approval can be tied to a
+     deterministic redemption receipt and retried safely. */
+  reqs.unshift({ id: crypto.randomUUID(), user: u.username, message: msg, at: Date.now(), status: "pending" });
+  if (!savePremiumRequests(reqs)) {
+    return res.status(503).json({ error: "The request could not be saved. Please try again." });
+  }
   res.json({ ok: true });
 });
 
@@ -964,7 +960,7 @@ router.post("/api/stats/download", function (req, res) {
 router.post('/api/usage/heartbeat', usageHeartbeat);
 
 router.get("/admin/api/premium-requests", requireAdmin, function (_req, res) {
-  res.json(readJsonSafe(path.join(DATA_DIR, "premium-requests.json"), []));
+  res.json(readPremiumRequests());
 });
 router.get("/admin/api/redemptions", requireAdmin, function (_req, res) {
   const legacy = readJsonSafe(path.join(DATA_DIR, "redemptions.json"), []);
@@ -1000,41 +996,96 @@ router.post("/admin/api/premium-request/decide", requireAdmin, function (req, re
   const user = String(req.body.user || "");
   const lifetime = req.body.days === "lifetime" || req.body.lifetime === true;
   const decision = req.body.decision === "approve" ? "approved" : "denied";
-  const reqs = readJsonSafe(path.join(DATA_DIR, "premium-requests.json"), []);
+  const reqs = readPremiumRequests();
   const entry = reqs.find(function (r) { return r.user === user && r.status === "pending"; });
   if (!entry) return res.status(404).json({ error: "No pending request for that user" });
-  entry.status = decision;
-  entry.decidedAt = Date.now();
-  fs.writeFileSync(path.join(DATA_DIR, "premium-requests.json"), JSON.stringify(reqs, null, 2));
-  if (decision === "approved") {
-    let comm;
-    try {
-      comm = readCommunityStrict();
-    } catch (error) {
-      process.stderr.write(`[auth] premium approval read failed: ${error && error.message || error}\n`);
-      return res.status(503).json({ error: "The premium store is unavailable." });
+
+  if (decision === "denied") {
+    entry.status = "denied";
+    entry.decidedAt = Date.now();
+    if (!savePremiumRequests(reqs)) {
+      return res.status(503).json({ error: "The decision could not be saved." });
     }
-    const prof = comm.profiles[user] || {};
-    if (lifetime) {
-      prof.premium = true;
-      prof.premiumUntil = null;
-      prof.premiumSource = "admin-lifetime";
-    } else {
-      const d = Number(req.body.days) || 30;
-      const prevUntil = prof.premiumUntil && Date.now() < prof.premiumUntil ? prof.premiumUntil : Date.now();
-      prof.premium = true;
-      prof.premiumUntil = prevUntil + d * 86400000;
-      prof.premiumSource = "admin-approved";
+    res.json({ ok: true, decision: "denied", lifetime: lifetime });
+    return;
+  }
+
+  /* Approve: the grant is committed first and the request is only marked
+     approved after the grant landed. A failure leaves the request pending so
+     it can be retried instead of being stranded as approved with no
+     entitlement. */
+  const requestId = String(entry.id || `legacy-${user}-${entry.at || 0}`);
+  const redemptionId = `admin-request:${requestId}`;
+  entry.status = "granting";
+  entry.grantingAt = Date.now();
+  if (!savePremiumRequests(reqs)) {
+    return res.status(503).json({ error: "The premium grant could not be saved." });
+  }
+
+  const days = lifetime ? 0 : (Number(req.body.days) || 30);
+  let grant;
+  try {
+    grant = mutateCommunity((comm) => {
+      const existing = comm.premiumRedemptions[redemptionId];
+      if (existing) {
+        /* The grant already landed on an earlier attempt: finish the approval
+           without granting premium a second time. */
+        return { until: existing.until === undefined ? null : existing.until, receipt: existing, idempotent: true };
+      }
+      let until;
+      if (lifetime) {
+        const profile = comm.profiles[user] = comm.profiles[user] || {};
+        profile.premium = true;
+        profile.premiumUntil = null;
+        profile.premiumSource = "admin-lifetime";
+        until = null;
+      } else {
+        /* A lifetime entitlement is never downgraded by a timed grant. */
+        const granted = grantPremiumDays(comm.profiles, user, days, "admin-approved", Date.now());
+        until = granted.until;
+      }
+      const receipt = {
+        id: redemptionId,
+        kind: "admin",
+        user,
+        redeemedBy: user,
+        issuedBy: "admin",
+        code: lifetime ? "admin-lifetime" : `admin-approved:${days}d`,
+        days,
+        at: Date.now(),
+        redeemedAt: Date.now(),
+        status: "redeemed",
+        autoRedeemed: true,
+        until,
+        source: "admin-approved",
+      };
+      comm.premiumRedemptions[redemptionId] = receipt;
+      return { until, receipt, idempotent: false };
+    });
+  } catch (error) {
+    process.stderr.write(`[auth] premium approval save failed: ${error && error.message || error}\n`);
+    /* Put the request back into the pending state so the admin can retry it. */
+    const current = readPremiumRequests();
+    const retry = current.find(function (r) { return r.user === user && r.status === "granting"; });
+    if (retry) {
+      retry.status = "pending";
+      retry.lastErrorAt = Date.now();
+      savePremiumRequests(current);
     }
-    comm.profiles[user] = prof;
-    try {
-      atomicWriteJSON(COMM_FILE, comm);
-    } catch (error) {
-      process.stderr.write(`[auth] premium approval save failed: ${error && error.message || error}\n`);
-      return res.status(503).json({ error: "The premium grant could not be saved." });
+    return res.status(503).json({ error: "The premium grant could not be saved." });
+  }
+
+  const current = readPremiumRequests();
+  const decided = current.find(function (r) { return r.user === user && (r.status === "granting" || r.status === "pending"); });
+  if (decided) {
+    decided.status = "approved";
+    decided.decidedAt = Date.now();
+    decided.redemptionId = redemptionId;
+    if (!savePremiumRequests(current)) {
+      process.stderr.write('[auth] premium approval bookkeeping failed after the grant\n');
     }
   }
-  res.json({ ok: true, decision: decision, lifetime: lifetime });
+  res.json({ ok: true, decision: "approved", lifetime: lifetime, until: grant.until });
 });
 
 /* grant premium directly to any registered account — no pending request needed */
@@ -1043,36 +1094,49 @@ router.post("/admin/api/premium-grant", requireAdmin, function (req, res) {
   if (!user) return res.status(400).json({ error: "Username required" });
   if (!users[user]) return res.status(404).json({ error: "No account named '" + user + "' — they must sign up first" });
   const lifetime = req.body.days === "lifetime" || req.body.lifetime === true;
-  let comm;
+  const d = lifetime ? 0 : (Number(req.body.days) || 30);
+  let grant;
   try {
-    comm = readCommunityStrict();
-  } catch (error) {
-    process.stderr.write(`[auth] premium grant read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: "The premium store is unavailable." });
-  }
-  const prof = comm.profiles[user] || {};
-  if (lifetime) {
-    prof.premium = true;
-    prof.premiumUntil = null;
-    prof.premiumSource = "admin-lifetime";
-  } else {
-    var d = Number(req.body.days) || 30;
-    const prevUntil = prof.premiumUntil && Date.now() < prof.premiumUntil ? prof.premiumUntil : Date.now();
-    prof.premium = true;
-    prof.premiumUntil = prevUntil + d * 86400000;
-    prof.premiumSource = "admin-grant";
-  }
-  comm.profiles[user] = prof;
-  try {
-    atomicWriteJSON(COMM_FILE, comm);
+    grant = mutateCommunity((comm) => {
+      let until;
+      if (lifetime) {
+        const profile = comm.profiles[user] = comm.profiles[user] || {};
+        profile.premium = true;
+        profile.premiumUntil = null;
+        profile.premiumSource = "admin-lifetime";
+        until = null;
+      } else {
+        /* A lifetime entitlement is never downgraded by a timed grant: the
+           helper keeps the profile permanent and only extends timed premium. */
+        const granted = grantPremiumDays(comm.profiles, user, d, "admin-grant", Date.now());
+        until = granted.until;
+      }
+      const receipt = {
+        id: crypto.randomUUID(),
+        kind: "admin",
+        user,
+        redeemedBy: user,
+        issuedBy: "admin",
+        code: lifetime ? "admin-lifetime" : `admin-grant:${d}d`,
+        days: d,
+        at: Date.now(),
+        redeemedAt: Date.now(),
+        status: "redeemed",
+        autoRedeemed: true,
+        until,
+        source: "admin-grant",
+      };
+      comm.premiumRedemptions[receipt.id] = receipt;
+      return { until };
+    });
   } catch (error) {
     process.stderr.write(`[auth] premium grant save failed: ${error && error.message || error}\n`);
     return res.status(503).json({ error: "The premium grant could not be saved." });
   }
   const log = readJsonSafe(path.join(DATA_DIR, "redemptions.json"), []);
-  log.unshift({ user: user, code: lifetime ? "admin-lifetime" : "admin-grant:" + d + "d", days: lifetime ? 0 : d, at: Date.now(), status: "active", until: prof.premiumUntil || null });
+  log.unshift({ user: user, code: lifetime ? "admin-lifetime" : "admin-grant:" + d + "d", days: lifetime ? 0 : d, at: Date.now(), status: "active", until: grant.until || null });
   fs.writeFileSync(path.join(DATA_DIR, "redemptions.json"), JSON.stringify(log.slice(0, 200), null, 2));
-  res.json({ ok: true, user: user, lifetime: lifetime, until: prof.premiumUntil || null });
+  res.json({ ok: true, user: user, lifetime: lifetime, until: grant.until || null });
 });
 
 router.get("/admin/api/premium-active", requireAdmin, function (_req, res) {
@@ -1093,19 +1157,15 @@ router.get("/admin/api/premium-active", requireAdmin, function (_req, res) {
   res.json(out);
 });
 router.post("/admin/api/premium-revoke", requireAdmin, function (req, res) {
-  let comm;
+  const name = String(req.body.user || "");
   try {
-    comm = readCommunityStrict();
+    mutateCommunity((comm) => {
+      const prof = (comm.profiles || {})[name];
+      if (!prof) throw Object.assign(new Error("No such profile"), { status: 404, http: true });
+      prof.premium = false; prof.premiumUntil = null; prof.premiumSource = null;
+    });
   } catch (error) {
-    process.stderr.write(`[auth] premium revoke read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: "The premium store is unavailable." });
-  }
-  const prof = (comm.profiles || {})[String(req.body.user || "")];
-  if (!prof) return res.status(404).json({ error: "No such profile" });
-  prof.premium = false; prof.premiumUntil = null; prof.premiumSource = null;
-  try {
-    atomicWriteJSON(COMM_FILE, comm);
-  } catch (error) {
+    if (error && error.http) return res.status(error.status).json({ error: error.message });
     process.stderr.write(`[auth] premium revoke save failed: ${error && error.message || error}\n`);
     return res.status(503).json({ error: "The premium revoke could not be saved." });
   }
@@ -1445,18 +1505,13 @@ router.get('/admin/api/access', requireAdmin, (req, res) => {
 
 router.post('/admin/api/verified', requireAdmin, (req, res) => {
   const name = String(req.body.username || '');
-  let comm;
   try {
-    comm = readCommunityStrict();
+    mutateCommunity((comm) => {
+      if (!comm.profiles[name]) throw Object.assign(new Error('No profile for that user'), { status: 404, http: true });
+      comm.profiles[name].verified = !!req.body.on;
+    });
   } catch (error) {
-    process.stderr.write(`[auth] verified read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: 'The community store is unavailable.' });
-  }
-  if (!comm.profiles[name]) return res.status(404).json({ error: 'No profile for that user' });
-  comm.profiles[name].verified = !!req.body.on;
-  try {
-    atomicWriteJSON(COMM_FILE, comm);
-  } catch (error) {
+    if (error && error.http) return res.status(error.status).json({ error: error.message });
     process.stderr.write(`[auth] verified save failed: ${error && error.message || error}\n`);
     return res.status(503).json({ error: 'The change could not be saved.' });
   }
@@ -1467,26 +1522,23 @@ router.post('/admin/api/badge', requireAdmin, (req, res) => {
   const badge = String(req.body.badge || '');
   const allowed = ['early', 'listener', 'superlistener', 'helper', 'premium', 'verified'];
   if (!allowed.includes(badge)) return res.status(400).json({ error: 'unknown badge' });
-  let comm;
+  let badges;
   try {
-    comm = readCommunityStrict();
+    badges = mutateCommunity((comm) => {
+      if (!comm.profiles[name]) throw Object.assign(new Error('No profile for that user'), { status: 404, http: true });
+      const p = comm.profiles[name];
+      p.badges = Array.isArray(p.badges) ? p.badges : [];
+      const i = p.badges.indexOf(badge);
+      if (req.body.remove) { if (i >= 0) p.badges.splice(i, 1); }
+      else if (i < 0) p.badges.push(badge);
+      return p.badges.slice();
+    });
   } catch (error) {
-    process.stderr.write(`[auth] badge read failed: ${error && error.message || error}\n`);
-    return res.status(503).json({ error: 'The community store is unavailable.' });
-  }
-  if (!comm.profiles[name]) return res.status(404).json({ error: 'No profile for that user' });
-  const p = comm.profiles[name];
-  p.badges = Array.isArray(p.badges) ? p.badges : [];
-  const i = p.badges.indexOf(badge);
-  if (req.body.remove) { if (i >= 0) p.badges.splice(i, 1); }
-  else if (i < 0) p.badges.push(badge);
-  try {
-    atomicWriteJSON(COMM_FILE, comm);
-  } catch (error) {
+    if (error && error.http) return res.status(error.status).json({ error: error.message });
     process.stderr.write(`[auth] badge save failed: ${error && error.message || error}\n`);
     return res.status(503).json({ error: 'The change could not be saved.' });
   }
-  res.json({ ok: true, badges: p.badges });
+  res.json({ ok: true, badges });
 });
 
 /* ============================================================

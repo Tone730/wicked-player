@@ -5,7 +5,6 @@ const express = require('express');
 const axios = require('axios');
 const crypto = require('crypto');
 const auth = require('./auth');
-const { atomicWriteJSON } = require('./lib/store');
 const { CommunityStoreError, createCommunityStore } = require('./lib/community-store');
 
 const COMM_FILE = path.join(__dirname, 'data', 'community.json');
@@ -174,9 +173,6 @@ const communityStore = createCommunityStore(COMM_FILE, (error) => {
 function load() {
   return communityStore.load();
 }
-function save(d) {
-  return communityStore.save(d);
-}
 
 /* The one shared read-modify-write path. Every mutation reloads the current
    document first, so a stale snapshot can never roll back a premium grant or
@@ -186,11 +182,14 @@ function mutate(fn) {
   return communityStore.mutate(fn);
 }
 
-/* A route must never answer "ok" when the document was not written. */
-function saveOrFail(d, res) {
-  if (save(d)) return true;
-  res.status(503).json({ error: 'Community data could not be saved. Please try again.' });
-  return false;
+/* An HTTP failure raised inside a mutation: the mutation is abandoned, nothing
+   is written, and the route answers with this status instead of a generic
+   server error. */
+function httpError(status, message) {
+  const error = new Error(message);
+  error.status = status;
+  error.http = true;
+  return error;
 }
 
 function dmKey(a, b) {
@@ -346,7 +345,9 @@ router.post('/api/profile', (req, res) => {
   if (ban) return res.status(403).json({ error: 'This account is banned' });
 
   const name = u.username; // identity comes from the session, never the request body
-  const d = load();
+  /* The whole profile change happens inside one shared mutation, so the
+     document that is written is always the current one. */
+  const p = mutate((d) => {
   const p = d.profiles[name] = d.profiles[name] || { friends: [], requests: [], outgoing: [] };
   const prem = premiumNow(p);
 
@@ -419,7 +420,8 @@ router.post('/api/profile', (req, res) => {
   if (req.body.links !== undefined) p.links = cleanLinks(req.body.links);
   if (req.body.discordWebhook !== undefined) p.discordWebhook = safeDiscordWebhook(req.body.discordWebhook);
   p.lastSeen = Date.now();
-  if (!saveOrFail(d, res)) return;
+  return p;
+  });
   res.json({ ok: true, profile: publicProfile(name, p, name) });
 });
 
@@ -521,14 +523,14 @@ router.post('/api/follow', (req, res) => {
   if (!u) return res.status(401).json({ error: 'Login required', auth: true });
   const target = String(req.body?.name || '');
   if (!knownAccount(target) || target === u.username) return res.status(400).json({ error: 'Invalid user' });
-  const d = load();
-  const mine = d.profiles[u.username] = d.profiles[u.username] || { friends: [], requests: [], outgoing: [] };
-  const theirs = d.profiles[target] = d.profiles[target] || { friends: [], requests: [], outgoing: [] };
-  mine.following = mine.following || [];
-  theirs.followers = theirs.followers || [];
-  if (!mine.following.includes(target)) mine.following.push(target);
-  if (!theirs.followers.includes(u.username)) theirs.followers.push(u.username);
-  if (!saveOrFail(d, res)) return;
+  mutate((d) => {
+    const mine = d.profiles[u.username] = d.profiles[u.username] || { friends: [], requests: [], outgoing: [] };
+    const theirs = d.profiles[target] = d.profiles[target] || { friends: [], requests: [], outgoing: [] };
+    mine.following = mine.following || [];
+    theirs.followers = theirs.followers || [];
+    if (!mine.following.includes(target)) mine.following.push(target);
+    if (!theirs.followers.includes(u.username)) theirs.followers.push(u.username);
+  });
   res.json({ ok: true, following: true, name: target });
 });
 
@@ -536,12 +538,12 @@ router.delete('/api/follow/:name', (req, res) => {
   const u = auth.userFromReq(req);
   if (!u) return res.status(401).json({ error: 'Login required', auth: true });
   const target = String(req.params.name || '');
-  const d = load();
-  const mine = d.profiles[u.username];
-  const theirs = d.profiles[target];
-  if (mine?.following) mine.following = mine.following.filter((n) => n !== target);
-  if (theirs?.followers) theirs.followers = theirs.followers.filter((n) => n !== u.username);
-  if (!saveOrFail(d, res)) return;
+  mutate((d) => {
+    const mine = d.profiles[u.username];
+    const theirs = d.profiles[target];
+    if (mine?.following) mine.following = mine.following.filter((n) => n !== target);
+    if (theirs?.followers) theirs.followers = theirs.followers.filter((n) => n !== u.username);
+  });
   res.json({ ok: true, following: false, name: target });
 });
 
@@ -615,38 +617,40 @@ router.get('/api/admin/users', adminAuthComm, (req, res) => {
   res.json(out);
 });
 router.post('/api/admin/premium', adminAuthComm, (req, res) => {
-  const d = load();
   const { name, on } = req.body;
-  if (!name || !d.profiles[name]) return res.status(404).json({ error: 'unknown user' });
-  d.profiles[name].premium = !!on;
-  if (!on) d.profiles[name].premiumUntil = null;
-  if (!saveOrFail(d, res)) return;
+  if (!name) return res.status(404).json({ error: 'unknown user' });
+  mutate((d) => {
+    if (!d.profiles[name]) throw httpError(404, 'unknown user');
+    d.profiles[name].premium = !!on;
+    if (!on) d.profiles[name].premiumUntil = null;
+  });
   secLog('premium', 'admin', name + ' -> ' + (on ? 'GRANTED' : 'REVOKED'));
   res.json({ ok: true, name, premium: !!on });
 });
 router.post('/api/admin/verified', adminAuthComm, (req, res) => {
-  const d = load();
   const name = String(req.body.name || '');
-  if (!d.profiles[name]) return res.status(404).json({ error: 'unknown user' });
-  d.profiles[name].verified = !!req.body.on;
-  if (!saveOrFail(d, res)) return;
+  mutate((d) => {
+    if (!d.profiles[name]) throw httpError(404, 'unknown user');
+    d.profiles[name].verified = !!req.body.on;
+  });
   secLog('verified', 'admin', name + ' -> ' + (req.body.on ? 'ON' : 'OFF'));
   res.json({ ok: true, name, verified: !!req.body.on });
 });
 router.post('/api/admin/badge', adminAuthComm, (req, res) => {
-  const d = load();
   const name = String(req.body.name || '');
   const badge = String(req.body.badge || '');
-  if (!d.profiles[name]) return res.status(404).json({ error: 'unknown user' });
   if (!EARNED_BADGES.includes(badge)) return res.status(400).json({ error: 'unknown badge' });
-  const p = d.profiles[name];
-  p.badges = p.badges || [];
-  const i = p.badges.indexOf(badge);
-  if (req.body.remove) { if (i >= 0) p.badges.splice(i, 1); }
-  else if (i < 0) p.badges.push(badge);
-  if (!saveOrFail(d, res)) return;
+  const badges = mutate((d) => {
+    if (!d.profiles[name]) throw httpError(404, 'unknown user');
+    const p = d.profiles[name];
+    p.badges = Array.isArray(p.badges) ? p.badges : [];
+    const i = p.badges.indexOf(badge);
+    if (req.body.remove) { if (i >= 0) p.badges.splice(i, 1); }
+    else if (i < 0) p.badges.push(badge);
+    return p.badges.slice();
+  });
   secLog('badge', 'admin', name + ' ' + (req.body.remove ? '-' : '+') + badge);
-  res.json({ ok: true, badges: p.badges });
+  res.json({ ok: true, badges });
 });
 router.post('/api/admin/ban', adminAuthComm, (req, res) => {
   const { name, reason } = req.body;
@@ -697,24 +701,26 @@ router.post('/api/auth', (req, res) => {
   if (!name || !password) return res.status(400).json({ error: 'name and password required' });
   if (name !== u.username) return res.status(403).json({ error: 'Sign in with the matching account first' });
   if (isBanned(name)) return res.status(403).json({ error: 'This account is banned' });
-  const d = load();
-  const p = d.profiles[name] = d.profiles[name] || { friends: [], requests: [], outgoing: [] };
-  if (!p.passHash) {
-    const h = auth.hashPassword(password);
-    p.salt = h.salt; p.passHash = h.hash; // first claim of this profile password
-  } else if (!verifyProfilePass(name, p, password)) {
-    return res.status(401).json({ error: 'Wrong password for this name' });
-  }
-  const tok = newToken();
-  const toks = Array.isArray(p.authTokens)
-    ? p.authTokens.filter((t) => typeof t === 'string')
-    : (typeof p.authToken === 'string' ? [p.authToken] : []);
-  toks.push(tok);
-  p.authTokens = toks.slice(-5);
-  delete p.authToken;
-  p.lastSeen = Date.now();
-  if (!saveOrFail(d, res)) return;
-  res.json({ ok: true, token: tok, name, premium: premiumNow(p) });
+  const p = mutate((d) => {
+    const profile = d.profiles[name] = d.profiles[name] || { friends: [], requests: [], outgoing: [] };
+    if (!profile.passHash) {
+      const h = auth.hashPassword(password);
+      profile.salt = h.salt; profile.passHash = h.hash; // first claim of this profile password
+    } else if (!verifyProfilePass(name, profile, password)) {
+      throw httpError(401, 'Wrong password for this name');
+    }
+    const tok = newToken();
+    const toks = Array.isArray(profile.authTokens)
+      ? profile.authTokens.filter((t) => typeof t === 'string')
+      : (typeof profile.authToken === 'string' ? [profile.authToken] : []);
+    toks.push(tok);
+    profile.authTokens = toks.slice(-5);
+    delete profile.authToken;
+    profile.lastSeen = Date.now();
+    return { profile, tok };
+  });
+  const tok = p.tok;
+  res.json({ ok: true, token: tok, name, premium: premiumNow(p.profile) });
 });
 /* A corrupt community document is reported as unavailable instead of being
    replaced by an empty store. */
@@ -722,6 +728,13 @@ router.use((error, _req, res, next) => {
   if (error instanceof CommunityStoreError) {
     process.stderr.write(`[community] store unavailable: ${error.message}\n`);
     return res.status(503).json({ error: 'Community data is unavailable right now.' });
+  }
+  /* A mutation that refused the change raises an HTTP error. Nothing was
+     written, so the route answers with its own status instead of a generic
+     server error. */
+  const status = Number(error && error.status);
+  if (error && error.http && Number.isInteger(status) && status >= 400 && status < 600) {
+    return res.status(status).json({ error: String(error.message || 'Request failed') });
   }
   return next(error);
 });
@@ -1091,7 +1104,9 @@ function attach(io) {
     });
   });
 
-  return { router, load, save, onlineSnapshot: snapshot };
+  return { router, load, mutate, onlineSnapshot: snapshot };
 }
 
-module.exports = { router, attach, load, save, mutate, buildCrpPreset, presenceConfig };
+/* There is deliberately no snapshot write helper: the only way to write the
+   community document is mutate(), which reloads the current document first. */
+module.exports = { router, attach, load, mutate, buildCrpPreset, presenceConfig };

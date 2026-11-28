@@ -495,23 +495,26 @@ function closeModal(){ $('#modalBack').classList.remove('on'); $('#modal').inner
 $('#modalBack').onclick = (e)=>{ if(e.target.id==='modalBack') closeModal(); };
 
 async function loadAll(opts={}){
-  const safe=(v,f)=>v.catch(f);
+  /* A failed panel must stay visible as a failure. Replacing it with an empty
+     list would show "zero users" for a store that is actually unavailable. */
+  const failures={};
+  const safe=(v,f,key)=>v.catch(e=>{ if(key) failures[key]=e.message||String(e); return f(); });
   const jobs = [
-    safe(api('/admin/api/users'),()=>[]), safe(api('/admin/api/online'),()=>[]), safe(api('/admin/api/logins'),()=>[]),
+    safe(api('/admin/api/users'),()=>[],'users'), safe(api('/admin/api/online'),()=>[]), safe(api('/admin/api/logins'),()=>[]),
     safe(api('/admin/api/activity'),()=>({events:[],byUser:{},totals:{}})), safe(api('/admin/api/listening'),()=>[]), safe(api('/admin/api/system'),()=>({})),
     safe(api('/api/stream-cache/stats'),()=>({})),
     safe(api('/admin/api/usage/live'),()=>({rows:[],total:0,anon:0,auth:0,playing:0})),
     safe(api('/admin/api/usage/recent'),()=>({rows:[]})), safe(api('/admin/api/usage/summary'),()=>[]),
     safe(api('/admin/api/visitors'),()=>[]), safe(api('/admin/api/alerts'),()=>({alerts:[]})),
     safe(api('/admin/api/logs'),()=>({rows:[]})),
-    safe(api('/admin/api/premium-requests'),()=>[]), safe(api('/admin/api/premium-active'),()=>[]), safe(api('/admin/api/redemptions'),()=>[]),
+    safe(api('/admin/api/premium-requests'),()=>[],'requests'), safe(api('/admin/api/premium-active'),()=>[],'active'), safe(api('/admin/api/redemptions'),()=>[],'redemptions'),
     safe(api('/auth/me'),()=>null),
   ];
   if(!opts.silent) jobs.push(safe(api('/admin/api/discord-app'),()=>null));
   const [users,online,logins,activity,listening,system,cache,usageLive,usageRecent,usageSummary,visitors,alerts,logs,requests,active,redemptions,me,discord] = await Promise.all(jobs);
   const keep = { accessFilter:S.accessFilter, activityFilter:S.activityFilter, logFilter:S.logFilter, filters:S.filters, page:S.page, range:S.range, auto:S.auto, export:S.export, discord: opts.silent ? S.discord : discord };
   S = { ...keep, users, online, logins, activity, listening, system, cache,
-    usageLive, usageRecent, usageSummary, visitors, alerts, logs,
+    usageLive, usageRecent, usageSummary, visitors, alerts, logs, failures,
     premium:{requests,active,redemptions} };
   if(me && me.user){ $('#adminName').textContent=me.user.username; $('#adminRole').textContent=me.user.role; }
   $('#updated').textContent='updated '+fmt(Date.now());
@@ -525,11 +528,12 @@ function renderAll(){
 
 function renderOverview(){
   const a=S.activity||{}, ev=a.events||[], acts=S.system.activityCounts||{};
-  $('#sAccounts').textContent=S.users.length;
+  const usersFailed=Boolean(S.failures&&S.failures.users);
+  $('#sAccounts').textContent=usersFailed?'—':S.users.length;
   $('#sOnline').textContent=S.online.length;
   $('#sDownloads').textContent=acts.download||0;
   $('#sMinutes').textContent=S.listening.reduce((n,r)=>n+(r.minutes||0),0).toLocaleString();
-  $('#sPremium').textContent=S.users.filter(u=>u.premium).length;
+  $('#sPremium').textContent=usersFailed?'—':S.users.filter(u=>u.premium).length;
   $('#sCache').textContent=(S.cache.hits||0).toLocaleString();
   $('#kOpens').textContent=acts.open||0;
   $('#kListens').textContent=ev.filter(e=>e.type==='listen').length;
@@ -556,11 +560,15 @@ function userBadges(u){
   return out.join(' ')||'<span class="pill n">user</span>';
 }
 function renderUsers(){
+  const fail=S.failures&&S.failures.users;
   let rows=S.users.filter(u=>matchRow(u,'users'));
   const sort=$('[data-sort="users"]')?.value||'lastSeen';
   rows=rows.slice().sort((a,b)=>typeof a[sort]==='string'?String(a[sort]||'').localeCompare(String(b[sort]||'')):(b[sort]||0)-(a[sort]||0));
   const p=pageSlice('users',rows); rows=p.rows; S.export.users=rows;
-  $('#userRows').innerHTML = rows.length ? rows.map(u=>{
+  /* A store that is unavailable is shown as unavailable, not as an empty
+     user list. */
+  $('#userRows').innerHTML = fail ? emptyRow(6,'User list unavailable: '+fail)
+    : rows.length ? rows.map(u=>{
     const acts=[u.premium
       ? `<button class="abtn d" data-act="revoke" data-user="${esc(u.username)}">Revoke premium</button>`
       : `<button class="abtn a" data-act="grant" data-user="${esc(u.username)}" data-days="30">Give 30d</button><button class="abtn a" data-act="grant" data-user="${esc(u.username)}" data-days="lifetime">Lifetime</button>`,
@@ -577,7 +585,6 @@ function renderUsers(){
   }).join('') : emptyRow(6,'No users match');
   renderPager('users',p,'#userPager');
 }
-
 function renderLive(){
   const rows=S.online.filter(x=>matchRow(x,'live'));
   S.export.live=rows;
@@ -620,17 +627,31 @@ function renderListening(){
 }
 
 function renderPremium(){
+  const fail=S.failures||{};
   const reqs=S.premium.requests.filter(x=>matchRow(x,'premium'));
-  $('#premReqRows').innerHTML = reqs.length ? reqs.map(r=>`<tr>
+  /* Only a pending request can still be decided. Every other entry shows its
+     real status, so a request that was granted or denied is never presented
+     as still awaiting a decision. */
+  const reqRows = reqs.map(r=>{
+    const status=String(r.status||'pending');
+    const acts = status==='pending'
+      ? `<div class="acts"><button class="abtn a" data-act="approve" data-user="${esc(r.user)}">Approve</button><button class="abtn d" data-act="deny" data-user="${esc(r.user)}">Deny</button></div>`
+      : `<span class="pill ${status==='approved'?'v':'n'}">${esc(status)}</span>`;
+    return `<tr>
     <td><b>${esc(r.user)}</b></td><td class="muted">${esc(r.message||'—')}</td><td class="mono">${ago(r.at)}</td>
-    <td><div class="acts"><button class="abtn a" data-act="approve" data-user="${esc(r.user)}">Approve</button><button class="abtn d" data-act="deny" data-user="${esc(r.user)}">Deny</button></div></td></tr>`).join('') : emptyRow(4,'No pending requests');
+    <td>${acts}</td></tr>`;
+  });
+  $('#premReqRows').innerHTML = fail.requests ? emptyRow(4,'Requests unavailable: '+fail.requests)
+    : reqRows.length ? reqRows.join('') : emptyRow(4,'No pending requests');
   const active=S.premium.active.filter(x=>matchRow(x,'premium'));
-  $('#premActiveRows').innerHTML = active.length ? active.map(r=>`<tr>
+  $('#premActiveRows').innerHTML = fail.active ? emptyRow(4,'Active premium unavailable: '+fail.active)
+    : active.length ? active.map(r=>`<tr>
     <td><b>${esc(r.user)}</b></td><td class="mono">${r.permanent?'lifetime':fmt(r.until)}</td>
     <td class="muted">${esc(r.source||'—')}</td><td><button class="abtn d" data-act="revoke" data-user="${esc(r.user)}">Revoke</button></td></tr>`).join('') : emptyRow(4,'No active premium users');
   const logs=S.premium.redemptions.filter(x=>matchRow(x,'premium'));
   S.export.premium=logs;
-  $('#premLogRows').innerHTML = logs.length ? logs.slice(0,80).map(r=>`<tr>
+  $('#premLogRows').innerHTML = fail.redemptions ? emptyRow(7,'Redemptions unavailable: '+fail.redemptions)
+    : logs.length ? logs.slice(0,80).map(r=>`<tr>
     <td>${esc(r.user)}</td><td><span class="pill ${r.kind==='gift'?'v':'n'}">${esc(r.kind||'code')}</span></td>
     <td class="mono">${esc(r.giftedBy||r.issuedBy||r.code||'—')}</td><td>${esc(r.redeemedBy||r.user||'—')}</td>
     <td class="mono">${esc(r.days||0)}</td>

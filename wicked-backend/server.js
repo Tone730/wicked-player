@@ -45,6 +45,7 @@ const {
   readCodesStore,
   readRewardsStore,
 } = require('./lib/premium-store');
+const { CommunityStoreError, createCommunityStore } = require('./lib/community-store');
 const {
   canonicalGenreName,
   collectWithin,
@@ -765,6 +766,13 @@ const adminAuth = (req, res, next) => {
 const codesFile = path.join(__dirname, 'data', 'codes.json');
 const rewardsFile = path.join(__dirname, 'data', 'rewards.json');
 const communityFile = path.join(__dirname, 'data', 'community.json');
+/* The one write path for the community document. Every writer mutates the
+   current document and writes it atomically, so a snapshot that was read
+   earlier can never roll back a premium grant or a redemption receipt that
+   another request committed in the meantime. */
+const communityStore = createCommunityStore(communityFile, (error) => {
+  process.stderr.write(`[rewards] community store write failed: ${error && error.message || error}\n`);
+});
 function jsonRead(file) { return readJSON(file, {}); }
 function jsonWrite(file, data) { atomicWriteJSON(file, data); }
 /* ============================================================
@@ -818,10 +826,8 @@ function rewardRedemptionState(rewards) {
    The redemption id is the idempotency key, so a retry after a lost response
    returns the original receipt instead of granting premium twice. */
 function commitPremiumReward(d, rw, req, now) {
-  let comm;
   let codes;
   try {
-    comm = readCommunityStore(communityFile);
     codes = readCodesStore(codesFile);
   } catch (error) {
     process.stderr.write(`[rewards] store read failed: ${error && error.message || error}\n`);
@@ -830,7 +836,11 @@ function commitPremiumReward(d, rw, req, now) {
 
   let result;
   try {
-    result = redeemPremiumReward({
+    /* The grant, the receipt, and the code-consumption marker land in one
+       atomic write of the current community document. The mutation reloads
+       the document first, so a grant that another request committed in the
+       meantime is never rolled back. */
+    result = communityStore.mutate((comm) => redeemPremiumReward({
       community: comm,
       user: rw.user,
       rewardCode: rw.code,
@@ -841,7 +851,7 @@ function commitPremiumReward(d, rw, req, now) {
          reward was issued: a retry days later must still grant a full
          duration instead of a period that is already over. */
       now,
-    });
+    }));
   } catch (error) {
     const status = error instanceof PremiumRedemptionError ? error.status : 503;
     const message = error instanceof PremiumRedemptionError
@@ -849,13 +859,6 @@ function commitPremiumReward(d, rw, req, now) {
       : 'The premium reward could not be redeemed. Please try again.';
     process.stderr.write(`[rewards] automatic redemption failed: ${error && error.message || error}\n`);
     return { ok: false, status, message };
-  }
-
-  try {
-    atomicWriteJSON(communityFile, comm);
-  } catch (error) {
-    process.stderr.write(`[rewards] community save failed: ${error && error.message || error}\n`);
-    return { ok: false, status: 503, message: 'The premium reward could not be saved. Please try again.' };
   }
 
   const redemption = result.redemption;
@@ -2335,6 +2338,24 @@ app.get('/api/spotify/liked', async (req, res) => {
   });
 
 app.get('/api/status', (req, res) => res.json({ status: 'Wicked server is running (free mode +)' }));
+
+/* An authoritative store that is unavailable is never a generic server error:
+   the request failed because a store could not be read or written, so the
+   client is told that and the route can be retried. Anything else is logged
+   and answered with a plain 500 instead of an HTML stack trace. */
+app.use((error, _req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = Number(error && error.status);
+  if (error && error.http && Number.isInteger(status) && status >= 400 && status < 600) {
+    return res.status(status).json({ error: String(error.message || 'Request failed') });
+  }
+  if (error instanceof CommunityStoreError) {
+    process.stderr.write(`[server] store unavailable: ${error && error.message || error}\n`);
+    return res.status(503).json({ error: 'The store is unavailable right now. Please try again.' });
+  }
+  process.stderr.write(`[server] unhandled error: ${error && error.stack || error}\n`);
+  return res.status(500).json({ error: 'Something went wrong. Please try again.' });
+});
 
 const PORT = process.env.PORT || 5000;
 server.on('error', (e) => {

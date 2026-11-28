@@ -7,6 +7,9 @@ const path = require('node:path');
 
 const authSource = fs.readFileSync(path.join(__dirname, '..', 'auth.js'), 'utf8').replace(/\r\n/g, '\n');
 const serverSource = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8').replace(/\r\n/g, '\n');
+const communitySource = fs.readFileSync(path.join(__dirname, '..', 'community.js'), 'utf8').replace(/\r\n/g, '\n');
+const storeSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'community-store.js'), 'utf8').replace(/\r\n/g, '\n');
+const schemaSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'community-schema.js'), 'utf8').replace(/\r\n/g, '\n');
 
 function section(source, start, end) {
   const from = source.indexOf(start);
@@ -18,24 +21,30 @@ function section(source, start, end) {
 
 test('member gifts persist the grant before reporting success', () => {
   const route = section(authSource, "router.post('/api/premium/gift'", '/* Both sides can verify');
-  assert.ok(route.indexOf('atomicWriteJSON(COMM_FILE, comm)') < route.indexOf('res.json('));
+  /* The grant, the receipts, and the community write all happen inside one
+     mutation, so the receipt can never be committed without the grant. */
+  assert.match(route, /mutateCommunity\(\(comm\) => redeemPremiumGift\(\{/);
   assert.match(route, /status\(503\)/);
   assert.match(route, /premiumRedemptionEmitter/);
+  assert.doesNotMatch(route, /atomicWriteJSON\(COMM_FILE/);
 });
 
 test('premium code redemption commits consumption before reporting success', () => {
   const route = section(authSource, 'router.post("/api/reward/redeem"', '/* ---------- premium gifting');
-  assert.ok(route.indexOf('atomicWriteJSON(COMM_FILE, comm)') < route.indexOf('res.json('));
+  assert.match(route, /mutateCommunity\(\(comm\) => redeemPremiumCode\(\{/);
   assert.match(route, /status\(503\)/);
   assert.match(route, /premiumCodeRedemptions|redeemPremiumCode/);
+  assert.doesNotMatch(route, /atomicWriteJSON\(COMM_FILE/);
 });
 
 test('automatic reward redemption persists the premium grant before success', () => {
   const helper = section(serverSource, 'function commitPremiumReward(', 'const REWARD_TYPES = [');
-  assert.ok(helper.indexOf('atomicWriteJSON(communityFile, comm)') < helper.indexOf("io.to('admins').emit('premium:redemption'"));
+  assert.match(helper, /communityStore\.mutate\(\(comm\) => redeemPremiumReward\(\{/);
+  assert.ok(helper.indexOf('communityStore.mutate(') < helper.indexOf("io.to('admins').emit('premium:redemption'"));
   assert.match(helper, /status: 503/);
   assert.match(helper, /redeemPremiumReward/);
   assert.match(helper, /premium:redemption/);
+  assert.doesNotMatch(helper, /atomicWriteJSON\(communityFile/);
   const route = section(serverSource, "app.post('/api/reward/issue'", "app.get('/api/config/discord-invite'");
   assert.match(route, /commitPremiumReward/);
   assert.match(route, /status\(503\)/);
@@ -85,7 +94,7 @@ test('referral rewards use the committed receipt as the idempotency key', () => 
   assert.match(route, /const redemptionId = referralRewards\.referralRedemptionId\(owner, threshold\)/);
   assert.match(route, /comm\.premiumRedemptions\[redemptionId\]/);
   assert.match(route, /if \(!saveUsers\(\)\)/);
-  assert.match(route, /readCommunityStrict\(\)/);
+  assert.match(route, /mutateCommunity\(\(comm\) => \{/);
   /* A failed community write rolls the referral back instead of acknowledging it. */
   assert.match(route, /ref\.referralCount = previousCount/);
 });
@@ -94,7 +103,7 @@ test('referral thresholds are counted as distinct reward levels, not receipt row
   const route = section(authSource, "router.post('/api/referrals/apply'", '/* premium request:');
   assert.match(route, /referralRewards\.grantedReferralThresholds\(comm\.premiumRedemptions, owner\)/);
   assert.match(route, /referralRewards\.missingReferralThresholds\(grantedThresholds, count\)/);
-  assert.match(route, /ref\.referralRewarded = Math\.max\(Number\(ref\.referralRewarded\) \|\| 0, grantedThresholds\.size\)/);
+  assert.match(route, /ref\.referralRewarded = Math\.max\(Number\(ref\.referralRewarded\) \|\| 0, grantedLevels\)/);
   /* Counting receipt rows would shift the next threshold and skip a reward. */
   assert.doesNotMatch(route, /filter\(\(row\) => row && row\.kind === 'referral' && row\.user === owner\)\.length/);
 });
@@ -102,26 +111,36 @@ test('referral thresholds are counted as distinct reward levels, not receipt row
 test('community writers never fall back to an empty document', () => {
   assert.doesNotMatch(authSource, /readJsonSafe\(COMM_FILE/);
   assert.doesNotMatch(authSource, /fs\.writeFileSync\(COMM_FILE/);
-  const communitySource = fs.readFileSync(path.join(__dirname, '..', 'community.js'), 'utf8').replace(/\r\n/g, '\n');
-  const storeSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'community-store.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(storeSource, /class CommunityStoreError/);
+  assert.match(schemaSource, /class CommunityStoreError/);
   assert.match(communitySource, /router\.use\(\(error, _req, res, next\) => \{/);
   assert.match(communitySource, /status\(503\)/);
-  /* A failed write must never be reported as success. */
-  assert.match(communitySource, /function saveOrFail\(d, res\)/);
-  assert.match(communitySource, /res\.status\(503\)\.json\(\{ error: 'Community data could not be saved/);
+  /* A failed write must never be reported as success: the store raises and
+     the route answers 503 through the error middleware. */
+  assert.doesNotMatch(communitySource, /function saveOrFail/);
+  assert.match(storeSource, /throw new CommunityStoreError\(`The community store could not be saved/);
+  assert.match(serverSource, /error instanceof CommunityStoreError/);
+});
+
+test('the community document has exactly one write path', () => {
+  /* A snapshot write is what allowed a stale document to be written back.
+     Nothing may write community.json except the shared store. */
+  assert.doesNotMatch(authSource, /atomicWriteJSON\(COMM_FILE/);
+  assert.doesNotMatch(communitySource, /atomicWriteJSON\(COMM_FILE/);
+  assert.doesNotMatch(serverSource, /atomicWriteJSON\(communityFile/);
+  assert.doesNotMatch(authSource, /fs\.writeFileSync\(COMM_FILE/);
+  assert.doesNotMatch(communitySource, /fs\.writeFileSync\(COMM_FILE/);
+  assert.doesNotMatch(serverSource, /fs\.writeFileSync\(communityFile/);
+  assert.match(storeSource, /mutate\(fn\) \{/);
+  assert.doesNotMatch(storeSource, /save\(doc\)/);
 });
 
 test('the community socket layer never writes a stale snapshot', () => {
-  const communitySource = fs.readFileSync(path.join(__dirname, '..', 'community.js'), 'utf8').replace(/\r\n/g, '\n');
   const socketLayer = communitySource.slice(communitySource.indexOf('function attach(io)'));
   /* The socket layer must not keep a long lived document in memory: every
      mutation reloads the current one so a premium grant or redemption receipt
      committed elsewhere is never rolled back. */
   assert.doesNotMatch(socketLayer, /let d;/);
-  assert.doesNotMatch(socketLayer, /const d = load\(\);\n\s*const online/);
   assert.match(communitySource, /function mutate\(fn\) \{/);
-  assert.match(communitySource, /const current = load\(\);/);
   assert.match(socketLayer, /mutate\(\(d\) => \{/);
   /* A socket write that fails must be reported, not swallowed. */
   assert.match(socketLayer, /socket\.emit\('community:error'/);
@@ -153,4 +172,45 @@ test('the admin feed includes committed premium receipts and legacy history', ()
   const route = section(authSource, 'router.get("/admin/api/redemptions"', 'router.post("/admin/api/premium-request/decide"');
   assert.match(route, /listPremiumRedemptions/);
   assert.match(route, /listGiftRedemptions/);
+});
+
+test('a premium approval is only marked approved after the grant commits', () => {
+  const route = section(authSource, 'router.post("/admin/api/premium-request/decide"', '/* grant premium directly');
+  /* Two phases: the request is marked granting first, and only a committed
+     grant moves it to approved. A failure puts it back to pending. */
+  assert.match(route, /entry\.status = "granting"/);
+  assert.match(route, /decided\.status = "approved"/);
+  assert.match(route, /retry\.status = "pending"/);
+  /* The grant is idempotent, so a retry never pays twice. */
+  assert.match(route, /const existing = comm\.premiumRedemptions\[redemptionId\]/);
+  assert.match(route, /mutateCommunity\(\(comm\) => \{/);
+});
+
+test('a timed admin grant never downgrades a lifetime entitlement', () => {
+  const direct = section(authSource, 'router.post("/admin/api/premium-grant"', 'router.get("/admin/api/premium-active"');
+  const decide = section(authSource, 'router.post("/admin/api/premium-request/decide"', '/* grant premium directly');
+  assert.match(direct, /grantPremiumDays\(comm\.profiles, user, d, "admin-grant"/);
+  assert.match(decide, /grantPremiumDays\(comm\.profiles, user, days, "admin-approved"/);
+  for (const route of [direct, decide]) {
+    /* The old code replaced a lifetime expiry with a timed one. */
+    assert.doesNotMatch(route, /prevUntil \+ d \* 86400000/);
+  }
+});
+
+test('a registration without a community profile is not reported as successful', () => {
+  const route = section(authSource, "router.post('/auth/register'", "router.post('/auth/login'");
+  assert.match(route, /mutateCommunity\(\(comm\) => \{/);
+  assert.match(route, /delete users\[username\]/);
+  assert.match(route, /status\(503\)/);
+});
+
+test('the admin panel does not turn a failed user list into an empty list', () => {
+  const adminSource = fs.readFileSync(path.join(__dirname, '..', 'public', 'admin.html'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(adminSource, /failures\.users/);
+  assert.match(adminSource, /User list unavailable/);
+  assert.match(adminSource, /const failures=\{\};/);
+  /* The premium request feed shows the real status instead of offering
+     buttons for a request that can no longer be decided. */
+  assert.match(adminSource, /status==='pending'/);
+  assert.match(adminSource, /esc\(status\)/);
 });
