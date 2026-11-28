@@ -3,8 +3,9 @@
    Run with the backend directory as the first argument:
      node community-store-check.cjs /opt/wicked/backend
    It builds a scratch copy of the backend with a corrupt community document,
-   proves that reading raises and that nothing is written back, and removes
-   the scratch copy. */
+   proves that reading raises and that nothing is written back, proves that a
+   later write never rolls back a committed premium grant, and removes the
+   scratch copy. */
 const fs = require('fs');
 const path = require('path');
 
@@ -47,10 +48,28 @@ const after = fs.readFileSync(commFile, 'utf8');
 console.log('save returned:', saved);
 console.log('file unchanged:', before === after);
 
+fs.rmSync(commFile);
+fs.writeFileSync(commFile, JSON.stringify({ profiles: {}, premiumRedemptions: {} }, null, 2));
+/* A committed grant must survive a later write that reloads the document. */
+community.mutate((d) => {
+  d.profiles.listener = { premium: true, premiumUntil: 4242 };
+  d.premiumRedemptions['gift:listener'] = { id: 'gift:listener', kind: 'gift', user: 'listener' };
+});
+community.mutate((d) => {
+  d.profiles.listener.bio = 'hello';
+});
+const committed = JSON.parse(fs.readFileSync(commFile, 'utf8'));
+const grantSurvived = committed.profiles.listener
+  && committed.profiles.listener.premium === true
+  && committed.profiles.listener.premiumUntil === 4242
+  && committed.profiles.listener.bio === 'hello'
+  && Boolean(committed.premiumRedemptions['gift:listener']);
+console.log('committed grant survived a later write:', grantSurvived);
+
 fs.rmSync(scratch, { recursive: true, force: true });
 
-if (!loadThrew || saved !== false || before !== after) {
-  console.error('FAIL: the corrupt community store was not handled fail-closed');
+if (!loadThrew || saved !== false || before !== after || !grantSurvived) {
+  console.error('FAIL: the community store was not handled fail-closed');
   process.exit(1);
 }
-console.log('PASS: a corrupt community store raises and is never overwritten');
+console.log('PASS: a corrupt community store raises, is never overwritten, and a committed grant survives');

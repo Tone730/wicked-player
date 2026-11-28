@@ -6,6 +6,7 @@ const axios = require('axios');
 const crypto = require('crypto');
 const auth = require('./auth');
 const { atomicWriteJSON } = require('./lib/store');
+const { CommunityStoreError, createCommunityStore } = require('./lib/community-store');
 
 const COMM_FILE = path.join(__dirname, 'data', 'community.json');
 const STATS_FILE = path.join(__dirname, 'data', 'listen-stats.json');
@@ -166,69 +167,35 @@ function badgesFor(name, p) {
    receipts, so a failed read must never be turned into an empty document:
    writing that fallback would erase every profile and redemption history.
    A broken document raises instead, and the routes answer 503. */
-class CommunityStoreError extends Error {
-  constructor(message) {
-    super(message);
-    this.name = 'CommunityStoreError';
-    this.status = 503;
-  }
-}
-let lastLoadOk = true;
+const communityStore = createCommunityStore(COMM_FILE, (error) => {
+  process.stderr.write(`[community] store write failed: ${error && error.message || error}\n`);
+});
+
 function load() {
-  let raw;
-  try {
-    raw = fs.readFileSync(COMM_FILE, 'utf8');
-  } catch (error) {
-    if (error && error.code === 'ENOENT') { lastLoadOk = true; return { profiles: {}, chat: { general: [] } }; }
-    lastLoadOk = false;
-    throw new CommunityStoreError(`The community store could not be read: ${error && error.message || error}`);
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw);
-  } catch (error) {
-    lastLoadOk = false;
-    throw new CommunityStoreError(`The community store is not valid JSON: ${error && error.message || error}`);
-  }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    lastLoadOk = false;
-    throw new CommunityStoreError('The community store has an invalid shape.');
-  }
-  if (parsed.profiles !== undefined && parsed.profiles !== null
-    && (typeof parsed.profiles !== 'object' || Array.isArray(parsed.profiles))) {
-    lastLoadOk = false;
-    throw new CommunityStoreError('The community store has an invalid profile map.');
-  }
-  lastLoadOk = true;
-  return parsed;
+  return communityStore.load();
 }
 function save(d) {
-  /* While the store cannot be read, nothing is written: the broken document
-     stays on disk so it can be repaired instead of being overwritten. */
-  if (!lastLoadOk) {
-    process.stderr.write('[community] refusing to write while the store is unreadable\n');
-    return false;
-  }
-  if (!d || typeof d !== 'object' || Array.isArray(d)
-    || (d.profiles !== undefined && d.profiles !== null
-      && (typeof d.profiles !== 'object' || Array.isArray(d.profiles)))) {
-    process.stderr.write('[community] refusing to write an invalid community document\n');
-    return false;
-  }
-  try { atomicWriteJSON(COMM_FILE, d); return true; }
-  catch (e) { process.stderr.write(`[community] profile save failed: ${e && e.message || e}\n`); return false; }
+  return communityStore.save(d);
+}
+
+/* The one shared read-modify-write path. Every mutation reloads the current
+   document first, so a stale snapshot can never roll back a premium grant or
+   a redemption receipt that another request committed in the meantime. A
+   failed read raises and nothing is written. */
+function mutate(fn) {
+  return communityStore.mutate(fn);
+}
+
+/* A route must never answer "ok" when the document was not written. */
+function saveOrFail(d, res) {
+  if (save(d)) return true;
+  res.status(503).json({ error: 'Community data could not be saved. Please try again.' });
+  return false;
 }
 
 function dmKey(a, b) {
   return 'dm:' + [a, b].sort().join('|');
 }
-function pushChat(d, conv, msg) {
-  d.chat[conv] = d.chat[conv] || [];
-  d.chat[conv].push(msg);
-  if (d.chat[conv].length > 200) d.chat[conv] = d.chat[conv].slice(-200);
-  save(d);
-}
-
 /* ---------- REST: profiles + upload listing helpers ---------- */
 const router = express.Router();
 
@@ -452,7 +419,7 @@ router.post('/api/profile', (req, res) => {
   if (req.body.links !== undefined) p.links = cleanLinks(req.body.links);
   if (req.body.discordWebhook !== undefined) p.discordWebhook = safeDiscordWebhook(req.body.discordWebhook);
   p.lastSeen = Date.now();
-  save(d);
+  if (!saveOrFail(d, res)) return;
   res.json({ ok: true, profile: publicProfile(name, p, name) });
 });
 
@@ -561,7 +528,7 @@ router.post('/api/follow', (req, res) => {
   theirs.followers = theirs.followers || [];
   if (!mine.following.includes(target)) mine.following.push(target);
   if (!theirs.followers.includes(u.username)) theirs.followers.push(u.username);
-  save(d);
+  if (!saveOrFail(d, res)) return;
   res.json({ ok: true, following: true, name: target });
 });
 
@@ -574,7 +541,7 @@ router.delete('/api/follow/:name', (req, res) => {
   const theirs = d.profiles[target];
   if (mine?.following) mine.following = mine.following.filter((n) => n !== target);
   if (theirs?.followers) theirs.followers = theirs.followers.filter((n) => n !== u.username);
-  save(d);
+  if (!saveOrFail(d, res)) return;
   res.json({ ok: true, following: false, name: target });
 });
 
@@ -653,7 +620,7 @@ router.post('/api/admin/premium', adminAuthComm, (req, res) => {
   if (!name || !d.profiles[name]) return res.status(404).json({ error: 'unknown user' });
   d.profiles[name].premium = !!on;
   if (!on) d.profiles[name].premiumUntil = null;
-  save(d);
+  if (!saveOrFail(d, res)) return;
   secLog('premium', 'admin', name + ' -> ' + (on ? 'GRANTED' : 'REVOKED'));
   res.json({ ok: true, name, premium: !!on });
 });
@@ -662,7 +629,7 @@ router.post('/api/admin/verified', adminAuthComm, (req, res) => {
   const name = String(req.body.name || '');
   if (!d.profiles[name]) return res.status(404).json({ error: 'unknown user' });
   d.profiles[name].verified = !!req.body.on;
-  save(d);
+  if (!saveOrFail(d, res)) return;
   secLog('verified', 'admin', name + ' -> ' + (req.body.on ? 'ON' : 'OFF'));
   res.json({ ok: true, name, verified: !!req.body.on });
 });
@@ -677,7 +644,7 @@ router.post('/api/admin/badge', adminAuthComm, (req, res) => {
   const i = p.badges.indexOf(badge);
   if (req.body.remove) { if (i >= 0) p.badges.splice(i, 1); }
   else if (i < 0) p.badges.push(badge);
-  save(d);
+  if (!saveOrFail(d, res)) return;
   secLog('badge', 'admin', name + ' ' + (req.body.remove ? '-' : '+') + badge);
   res.json({ ok: true, badges: p.badges });
 });
@@ -746,7 +713,7 @@ router.post('/api/auth', (req, res) => {
   p.authTokens = toks.slice(-5);
   delete p.authToken;
   p.lastSeen = Date.now();
-  save(d);
+  if (!saveOrFail(d, res)) return;
   res.json({ ok: true, token: tok, name, premium: premiumNow(p) });
 });
 /* A corrupt community document is reported as unavailable instead of being
@@ -760,20 +727,32 @@ router.use((error, _req, res, next) => {
 });
 /* ---------- Socket layer ---------- */
 function attach(io) {
-  let d;
-  try {
-    d = load();
-  } catch (error) {
-    /* The socket layer still starts so the admin can reach the panel, but no
-       write happens while the store is unreadable. */
-    process.stderr.write(`[community] socket layer started without a readable store: ${error && error.message || error}\n`);
-    d = { profiles: {} };
-  }
   const online = new Map(); // socket.id -> profile snapshot
   const rooms = new Map();  // room -> { host, members:Set<sid>, track, playing, epoch, position }
 
   const me = (s) => online.get(s.id);
   const snapshot = () => [...online.entries()].map(([sid, p]) => ({ sid, ...p }));
+
+  /* A socket mutation always reloads the current document, so a premium grant
+     or redemption receipt that another request committed in the meantime is
+     never rolled back by a stale snapshot. A failed read or write is reported
+     to the client instead of being reported as success. */
+  const fail = (socket, error, cb) => {
+    const message = error instanceof CommunityStoreError
+      ? 'Community data is unavailable right now.'
+      : 'Community data could not be saved.';
+    process.stderr.write(`[community] socket operation failed: ${error && error.message || error}\n`);
+    try { socket.emit('community:error', { error: message }); } catch {}
+    try { cb?.({ error: message }); } catch {}
+  };
+  const run = (socket, cb, fn) => {
+    try {
+      return fn();
+    } catch (error) {
+      fail(socket, error, cb);
+      return undefined;
+    }
+  };
 
   /* Every socket must belong to a real logged-in session. Identity always
      comes from the cookie — never from a client-supplied profile name. */
@@ -807,25 +786,29 @@ function attach(io) {
         socket.disconnect(true);
         return;
       }
-      const saved = d.profiles[name] || { friends: [], requests: [], outgoing: [] };
-      const p = {
-        sid: socket.id,
-        name,
-        bio: cleanText(profile.bio ?? saved.bio, 200),
-        accent: safeColor(profile.accent ?? saved.accent, '#8b5cf6'),
-        avatar: safeMediaUrl(profile.avatar) || safeMediaUrl(saved.avatar) || null,
-        banner: safeMediaUrl(profile.banner) || safeMediaUrl(saved.banner) || null,
-        premium: premiumNow(saved), // server-computed only
-        nowplaying: saved.np && Date.now() - (saved.np.at || 0) < 5 * 60 * 1000
-          ? { name: saved.np.title, artist: saved.np.artist } : null,
-      };
-      p.lastSeen = Date.now();
-      d.profiles[name] = saved;
-      saved.lastSeen = p.lastSeen;
-      save(d);
+      const result = run(socket, null, () => mutate((d) => {
+        const saved = d.profiles[name] || { friends: [], requests: [], outgoing: [] };
+        const p = {
+          sid: socket.id,
+          name,
+          bio: cleanText(profile.bio ?? saved.bio, 200),
+          accent: safeColor(profile.accent ?? saved.accent, '#8b5cf6'),
+          avatar: safeMediaUrl(profile.avatar) || safeMediaUrl(saved.avatar) || null,
+          banner: safeMediaUrl(profile.banner) || safeMediaUrl(saved.banner) || null,
+          premium: premiumNow(saved), // server-computed only
+          nowplaying: saved.np && Date.now() - (saved.np.at || 0) < 5 * 60 * 1000
+            ? { name: saved.np.title, artist: saved.np.artist } : null,
+        };
+        p.lastSeen = Date.now();
+        d.profiles[name] = saved;
+        saved.lastSeen = p.lastSeen;
+        return { p, chatRooms: Object.keys(d.chatRooms || {}) };
+      }));
+      if (!result) return;
+      const p = result.p;
       online.set(socket.id, p);
       io.emit('community', snapshot());
-      socket.emit('rooms', { chat: ['general', ...Object.keys(d.chatRooms || {}).map((n) => '#' + n)], listen: [...rooms.values()].filter(r => r.members.size || true).map(r => ({
+      socket.emit('rooms', { chat: ['general', ...result.chatRooms.map((n) => '#' + n)], listen: [...rooms.values()].filter(r => r.members.size || true).map(r => ({
         name: r.name, host: r.host,
         listeners: [...io.sockets.adapter.rooms.get(r.name) || []].length,
         track: r.track ? { id: r.track.id, name: r.track.name, artist: r.track.artist, art: r.track.art, stream_url: r.track.stream_url, duration_ms: r.track.duration_ms } : null,
@@ -840,48 +823,63 @@ function attach(io) {
       const clean = String(name).replace(/^#+/, '').trim().slice(0, 32);
       if (!clean) return;
       const key = '#' + clean;
-      d.chatRooms = d.chatRooms || {};
-      if (!d.chatRooms[clean]) {
-        d.chatRooms[clean] = { owner: p.name, invite: Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join(''), at: Date.now() };
-        save(d);
-      }
-      const meta = d.chatRooms[clean];
-      cb?.({ room: key, invite: meta.invite, owner: meta.owner });
-      io.emit('rooms', { chat: ['general', ...Object.keys(d.chatRooms).map((n) => '#' + n)], listen: [] });
+      const result = run(socket, cb, () => mutate((d) => {
+        d.chatRooms = d.chatRooms || {};
+        if (!d.chatRooms[clean]) {
+          d.chatRooms[clean] = { owner: p.name, invite: Array.from({ length: 6 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'[Math.floor(Math.random() * 32)]).join(''), at: Date.now() };
+        }
+        const meta = d.chatRooms[clean];
+        return { meta, chatRooms: Object.keys(d.chatRooms) };
+      }));
+      if (!result) return;
+      cb?.({ room: key, invite: result.meta.invite, owner: result.meta.owner });
+      io.emit('rooms', { chat: ['general', ...result.chatRooms.map((n) => '#' + n)], listen: [] });
     });
 
     socket.on('room:join', ({ code }, cb) => {
-      d.chatRooms = d.chatRooms || {};
-      const entry = Object.entries(d.chatRooms).find(([, r]) => r.invite === String(code || '').toUpperCase().trim());
-      if (!entry) return cb?.({ error: 'Invalid invite code' });
-      const key = '#' + entry[0];
-      socket.join(key);
-      cb?.({ room: key, name: entry[0], owner: entry[1].owner });
+      const result = run(socket, cb, () => {
+        const current = load();
+        const entry = Object.entries(current.chatRooms || {})
+          .find(([, r]) => r.invite === String(code || '').toUpperCase().trim());
+        if (!entry) return { error: 'Invalid invite code' };
+        return { key: '#' + entry[0], name: entry[0], owner: entry[1].owner };
+      });
+      if (!result) return;
+      if (result.error) return cb?.({ error: result.error });
+      socket.join(result.key);
+      cb?.({ room: result.key, name: result.name, owner: result.owner });
     });
 
     socket.on('room:info', ({ room }, cb) => {
-      d.chatRooms = d.chatRooms || {};
-      const clean = String(room || '').replace(/^#+/, '');
-      const meta = d.chatRooms[clean];
-      cb?.({ name: clean, owner: meta?.owner || null, invite: meta?.invite || null });
+      const result = run(socket, cb, () => {
+        const current = load();
+        const clean = String(room || '').replace(/^#+/, '');
+        const meta = (current.chatRooms || {})[clean];
+        return { name: clean, owner: meta?.owner || null, invite: meta?.invite || null };
+      });
+      if (!result) return;
+      cb?.(result);
     });
 
     const PATCH_KEYS = ['bio', 'accent', 'avatar', 'banner', 'displayName', 'status', 'favGenre', 'links'];
     socket.on('profile:update', (patch = {}) => {
       const p = me(socket);
       if (!p || !patch || typeof patch !== 'object') return;
-      const s = d.profiles[p.name] = d.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
-      for (const k of PATCH_KEYS) {
-        if (!(k in patch)) continue;
-        if (k === 'bio') { s.bio = cleanText(patch.bio, 200); p.bio = s.bio; }
-        else if (k === 'accent') { s.accent = safeColor(patch.accent, '#8b5cf6'); p.accent = s.accent; }
-        else if (k === 'avatar') { s.avatar = safeMediaUrl(patch.avatar); p.avatar = s.avatar; }
-        else if (k === 'banner') { s.banner = safeMediaUrl(patch.banner); p.banner = s.banner; }
-        else if (k === 'links') { s.links = cleanLinks(patch.links); p.links = s.links; }
-        else { s[k] = cleanText(patch[k], 80); p[k] = s[k]; }
-      }
-      p.premium = premiumNow(s); // never trust claimed premium
-      save(d);
+      const result = run(socket, null, () => mutate((d) => {
+        const s = d.profiles[p.name] = d.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
+        for (const k of PATCH_KEYS) {
+          if (!(k in patch)) continue;
+          if (k === 'bio') { s.bio = cleanText(patch.bio, 200); p.bio = s.bio; }
+          else if (k === 'accent') { s.accent = safeColor(patch.accent, '#8b5cf6'); p.accent = s.accent; }
+          else if (k === 'avatar') { s.avatar = safeMediaUrl(patch.avatar); p.avatar = s.avatar; }
+          else if (k === 'banner') { s.banner = safeMediaUrl(patch.banner); p.banner = s.banner; }
+          else if (k === 'links') { s.links = cleanLinks(patch.links); p.links = s.links; }
+          else { s[k] = cleanText(patch[k], 80); p[k] = s[k]; }
+        }
+        p.premium = premiumNow(s); // never trust claimed premium
+        return true;
+      }));
+      if (!result) return;
       io.emit('community', snapshot());
     });
 
@@ -892,9 +890,12 @@ function attach(io) {
         id: track.id, name: cleanText(track.name, 120), artist: cleanText(track.artist, 120),
         art: safeMediaUrl(track.art), stream_url: null, duration_ms: Number(track.duration_ms) || 0, accent: p.accent,
       } : null;
-      const s = d.profiles[p.name] = d.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
-      s.np = p.nowplaying ? { title: p.nowplaying.name, artist: p.nowplaying.artist, playing: true, at: Date.now() } : null;
-      save(d);
+      const result = run(socket, null, () => mutate((d) => {
+        const s = d.profiles[p.name] = d.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
+        s.np = p.nowplaying ? { title: p.nowplaying.name, artist: p.nowplaying.artist, playing: true, at: Date.now() } : null;
+        return true;
+      }));
+      if (!result) return;
       io.emit('community', snapshot());
     });
 
@@ -919,7 +920,16 @@ function attach(io) {
       const conv = to ? dmKey(p.name, to) : (room ? String(room).replace(/[^a-zA-Z0-9_#-]/g, '').slice(0, 40) || 'general' : 'general');
       if (!to && conv !== 'general' && !socket.rooms.has(conv)) return;
       const msg = { from: p.name, text: cleanText(text, 500), at: Date.now(), avatar: p.avatar, accent: p.accent };
-      pushChat(load(), conv, msg);
+      /* The chat history is written through the shared read-modify-write path
+         so a message never rolls back a premium grant. */
+      const saved = run(socket, null, () => mutate((d) => {
+        d.chat = d.chat || {};
+        d.chat[conv] = d.chat[conv] || [];
+        d.chat[conv].push(msg);
+        if (d.chat[conv].length > 200) d.chat[conv] = d.chat[conv].slice(-200);
+        return true;
+      }));
+      if (!saved) return;
       /* !sr songrequest - queue a song for everyone */
       const srMatch = text.match(/^!(?:sr|songrequest)\s+(.+)/i);
       if (srMatch) {
@@ -963,23 +973,29 @@ function attach(io) {
       } else if (conv !== 'general' && !socket.rooms.has(String(conv))) {
         return cb?.({ conv, messages: [] });
       }
-      const dd = load();
-      cb?.({ conv, messages: dd.chat[conv] || [] });
+      const result = run(socket, cb, () => {
+        const current = load();
+        return { conv, messages: (current.chat || {})[conv] || [] };
+      });
+      if (!result) return;
+      cb?.(result);
     });
 
     /* friends */
     socket.on('friend:ask', ({ name }) => {
       const p = me(socket);
       if (!p || !knownAccount(name) || name === p.name) return;
-      const dd = load();
-      const target = dd.profiles[name] = dd.profiles[name] || { friends: [], requests: [], outgoing: [] };
-      const mine = dd.profiles[p.name] = dd.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
-      if ((target.friends || []).includes(p.name) || (mine.friends || []).includes(name)) return;
-      target.requests = target.requests || [];
-      if (!target.requests.includes(p.name)) target.requests.push(p.name);
-      mine.outgoing = mine.outgoing || [];
-      if (!mine.outgoing.includes(name)) mine.outgoing.push(name);
-      save(dd);
+      const result = run(socket, null, () => mutate((dd) => {
+        const target = dd.profiles[name] = dd.profiles[name] || { friends: [], requests: [], outgoing: [] };
+        const mine = dd.profiles[p.name] = dd.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
+        if ((target.friends || []).includes(p.name) || (mine.friends || []).includes(name)) return false;
+        target.requests = target.requests || [];
+        if (!target.requests.includes(p.name)) target.requests.push(p.name);
+        mine.outgoing = mine.outgoing || [];
+        if (!mine.outgoing.includes(name)) mine.outgoing.push(name);
+        return true;
+      }));
+      if (!result) return;
       for (const [sid, q] of online) if (q.name === name) io.to(sid).emit('friend:incoming', { from: p.name });
       io.emit('community', snapshot());
     });
@@ -987,20 +1003,22 @@ function attach(io) {
     socket.on('friend:accept', ({ name }) => {
       const p = me(socket);
       if (!p || !knownAccount(name)) return;
-      const dd = load();
-      const mine = dd.profiles[p.name] = dd.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
-      if (!(mine.requests || []).includes(name)) return; // require a real incoming request
-      mine.requests = (mine.requests || []).filter((x) => x !== name);
-      mine.outgoing = (mine.outgoing || []).filter((x) => x !== name);
-      mine.friends = mine.friends || [];
-      if (!mine.friends.includes(name)) mine.friends.push(name);
+      const result = run(socket, null, () => mutate((dd) => {
+        const mine = dd.profiles[p.name] = dd.profiles[p.name] || { friends: [], requests: [], outgoing: [] };
+        if (!(mine.requests || []).includes(name)) return false; // require a real incoming request
+        mine.requests = (mine.requests || []).filter((x) => x !== name);
+        mine.outgoing = (mine.outgoing || []).filter((x) => x !== name);
+        mine.friends = mine.friends || [];
+        if (!mine.friends.includes(name)) mine.friends.push(name);
 
-      const theirs = dd.profiles[name] = dd.profiles[name] || { friends: [], requests: [], outgoing: [] };
-      theirs.requests = (theirs.requests || []).filter((x) => x !== p.name);
-      theirs.outgoing = (theirs.outgoing || []).filter((x) => x !== p.name);
-      theirs.friends = theirs.friends || [];
-      if (!theirs.friends.includes(p.name)) theirs.friends.push(p.name);
-      save(dd);
+        const theirs = dd.profiles[name] = dd.profiles[name] || { friends: [], requests: [], outgoing: [] };
+        theirs.requests = (theirs.requests || []).filter((x) => x !== p.name);
+        theirs.outgoing = (theirs.outgoing || []).filter((x) => x !== p.name);
+        theirs.friends = theirs.friends || [];
+        if (!theirs.friends.includes(p.name)) theirs.friends.push(p.name);
+        return true;
+      }));
+      if (!result) return;
       for (const [sid, q] of online) {
         if (q.name === name || q.name === p.name) io.to(sid).emit('friend:update', { name: p.name, action: 'accepted' });
       }
@@ -1010,13 +1028,14 @@ function attach(io) {
     socket.on('friend:decline', ({ name }) => {
       const p = me(socket);
       if (!p) return;
-      const dd = load();
-      const mine = dd.profiles[p.name];
-      if (mine) {
+      const result = run(socket, null, () => mutate((dd) => {
+        const mine = dd.profiles[p.name];
+        if (!mine) return false;
         mine.requests = (mine.requests || []).filter((x) => x !== name);
         mine.outgoing = (mine.outgoing || []).filter((x) => x !== name);
-        save(dd);
-      }
+        return true;
+      }));
+      if (!result) return;
       for (const [sid, q] of online) {
         if (q.name === name || q.name === p.name) io.to(sid).emit('friend:update', { name: p.name, action: 'declined' });
       }
@@ -1075,4 +1094,4 @@ function attach(io) {
   return { router, load, save, onlineSnapshot: snapshot };
 }
 
-module.exports = { router, attach, load, save, buildCrpPreset, presenceConfig };
+module.exports = { router, attach, load, save, mutate, buildCrpPreset, presenceConfig };

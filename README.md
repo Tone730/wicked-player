@@ -4,9 +4,9 @@ Ad-free music player with effects, lyrics, overlays, community profiles and Disc
 
 ## Download / Update
 
-**Latest release (v3.5.15):** https://github.com/Tone730/wicked-player/releases/latest
+**Latest release (v3.5.16):** https://github.com/Tone730/wicked-player/releases/latest
 
-Direct installer: https://github.com/Tone730/wicked-player/releases/latest/download/Wicked-Player-Setup-3.5.15.exe
+Direct installer: https://github.com/Tone730/wicked-player/releases/latest/download/Wicked-Player-Setup-3.5.16.exe
 
 Install once and the app auto-updates from GitHub (`latest.yml`). Existing installs from 3.5.0 onward pick up new releases automatically.
 
@@ -24,8 +24,13 @@ Install once and the app auto-updates from GitHub (`latest.yml`). Existing insta
 
 ![Wicked Player Discord presence settings](docs/screenshots/04-presence.png)
 
-## What's in v3.5.15
+## What's in v3.5.16
 
+- **No stale community writes** — every profile, chat, and friend update reloads the current community document before it writes, so an online update can never roll back a Premium grant or a redemption receipt that was just committed.
+- **Profile shapes are checked** — a profile that is not a plain object is rejected before anything is granted, so a redemption can never report success for an entitlement that would be dropped when the document is saved.
+- **Failed saves are reported** — a community write that cannot be saved answers with an error instead of reporting success, so the profile panel never shows “Saved.” for a change that was lost.
+- **Referral thresholds are counted as reward levels** — referral Premium is keyed by the threshold it belongs to, so legacy receipts for the same level can never shift the next reward and permanently skip one.
+- **Admin user list fixed** — the admin panel shows each account's Premium state, badges, and display name again.
 - **Schema-checked Premium stores** — a structurally broken community, reward, or code document is rejected instead of being read as an empty store, so a redemption can never report success for a grant that was dropped.
 - **Fail-closed Premium writes** — every Premium, profile, and community writer uses one strict reader and an atomic write, so a corrupt document is never overwritten with an empty one.
 - **Reward retries grant the full duration** — a delayed retry starts the entitlement when the grant commits, and an admin claim retries an automatic reward that never received Premium instead of stranding it.

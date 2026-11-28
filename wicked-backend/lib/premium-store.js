@@ -24,7 +24,8 @@ function isPlainObject(value) {
 
 /* Community sections that must always be plain maps. A missing section is
    initialized for migration; a section that exists with the wrong shape is a
-   corrupt store and raises instead. */
+   corrupt store and raises instead. A section that is present but null is
+   corruption, not an empty store, so it raises as well. */
 const COMMUNITY_MAP_SECTIONS = ['profiles', 'premiumRedemptions', 'premiumCodeRedemptions', 'giftRequests'];
 
 function normalizeCommunityState(value) {
@@ -33,12 +34,24 @@ function normalizeCommunityState(value) {
   }
   for (const key of COMMUNITY_MAP_SECTIONS) {
     const section = value[key];
-    if (section === undefined || section === null) {
+    if (section === undefined) {
       value[key] = {};
       continue;
     }
+    if (section === null) {
+      throw new PremiumStoreError(`The community store section '${key}' is null.`);
+    }
     if (!isPlainObject(section)) {
       throw new PremiumStoreError(`The community store section '${key}' has an invalid shape.`);
+    }
+  }
+  /* Every profile must be a plain object. A profile that is an array or a
+     primitive would lose the granted entitlement when the document is
+     serialized: the receipt would be committed and the request would report
+     success while the premium itself disappeared. */
+  for (const [name, profile] of Object.entries(value.profiles)) {
+    if (!isPlainObject(profile)) {
+      throw new PremiumStoreError(`The community profile '${name}' has an invalid shape.`);
     }
   }
   return value;
@@ -66,7 +79,10 @@ function readRewardsStore(file) {
   if (!isPlainObject(raw)) {
     throw new PremiumStoreError('The reward store has an invalid shape.');
   }
-  if (raw.issued !== undefined && raw.issued !== null && !Array.isArray(raw.issued)) {
+  if (raw.issued === null) {
+    throw new PremiumStoreError('The reward store has a null issued list.');
+  }
+  if (raw.issued !== undefined && !Array.isArray(raw.issued)) {
     throw new PremiumStoreError('The reward store has an invalid issued list.');
   }
   raw.issued = Array.isArray(raw.issued) ? raw.issued : [];
@@ -83,6 +99,14 @@ function readCodesStore(file) {
   if (raw === null || raw === undefined) return {};
   if (!isPlainObject(raw)) {
     throw new PremiumStoreError('The code store has an invalid shape.');
+  }
+  /* A code is either the legacy marker (true) or a metadata object. Any other
+     value is corrupt and must not be resolved into a duration. */
+  for (const [code, entry] of Object.entries(raw)) {
+    if (entry === true) continue;
+    if (!isPlainObject(entry)) {
+      throw new PremiumStoreError(`The code '${code}' has an invalid shape.`);
+    }
   }
   return raw;
 }

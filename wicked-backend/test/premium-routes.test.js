@@ -80,7 +80,9 @@ test('the gift route requires an idempotency key', () => {
 
 test('referral rewards use the committed receipt as the idempotency key', () => {
   const route = section(authSource, "router.post('/api/referrals/apply'", '/* premium request:');
-  assert.match(route, /const redemptionId = `referral:\$\{owner\}:\$\{count\}`/);
+  /* The receipt id is keyed by the reward threshold, so the same threshold
+     can never be paid twice even when the referral count is restored. */
+  assert.match(route, /const redemptionId = referralRewards\.referralRedemptionId\(owner, threshold\)/);
   assert.match(route, /comm\.premiumRedemptions\[redemptionId\]/);
   assert.match(route, /if \(!saveUsers\(\)\)/);
   assert.match(route, /readCommunityStrict\(\)/);
@@ -88,14 +90,54 @@ test('referral rewards use the committed receipt as the idempotency key', () => 
   assert.match(route, /ref\.referralCount = previousCount/);
 });
 
+test('referral thresholds are counted as distinct reward levels, not receipt rows', () => {
+  const route = section(authSource, "router.post('/api/referrals/apply'", '/* premium request:');
+  assert.match(route, /referralRewards\.grantedReferralThresholds\(comm\.premiumRedemptions, owner\)/);
+  assert.match(route, /referralRewards\.missingReferralThresholds\(grantedThresholds, count\)/);
+  assert.match(route, /ref\.referralRewarded = Math\.max\(Number\(ref\.referralRewarded\) \|\| 0, grantedThresholds\.size\)/);
+  /* Counting receipt rows would shift the next threshold and skip a reward. */
+  assert.doesNotMatch(route, /filter\(\(row\) => row && row\.kind === 'referral' && row\.user === owner\)\.length/);
+});
+
 test('community writers never fall back to an empty document', () => {
   assert.doesNotMatch(authSource, /readJsonSafe\(COMM_FILE/);
   assert.doesNotMatch(authSource, /fs\.writeFileSync\(COMM_FILE/);
   const communitySource = fs.readFileSync(path.join(__dirname, '..', 'community.js'), 'utf8').replace(/\r\n/g, '\n');
-  assert.match(communitySource, /class CommunityStoreError/);
-  assert.match(communitySource, /refusing to write while the store is unreadable/);
+  const storeSource = fs.readFileSync(path.join(__dirname, '..', 'lib', 'community-store.js'), 'utf8').replace(/\r\n/g, '\n');
+  assert.match(storeSource, /class CommunityStoreError/);
   assert.match(communitySource, /router\.use\(\(error, _req, res, next\) => \{/);
   assert.match(communitySource, /status\(503\)/);
+  /* A failed write must never be reported as success. */
+  assert.match(communitySource, /function saveOrFail\(d, res\)/);
+  assert.match(communitySource, /res\.status\(503\)\.json\(\{ error: 'Community data could not be saved/);
+});
+
+test('the community socket layer never writes a stale snapshot', () => {
+  const communitySource = fs.readFileSync(path.join(__dirname, '..', 'community.js'), 'utf8').replace(/\r\n/g, '\n');
+  const socketLayer = communitySource.slice(communitySource.indexOf('function attach(io)'));
+  /* The socket layer must not keep a long lived document in memory: every
+     mutation reloads the current one so a premium grant or redemption receipt
+     committed elsewhere is never rolled back. */
+  assert.doesNotMatch(socketLayer, /let d;/);
+  assert.doesNotMatch(socketLayer, /const d = load\(\);\n\s*const online/);
+  assert.match(communitySource, /function mutate\(fn\) \{/);
+  assert.match(communitySource, /const current = load\(\);/);
+  assert.match(socketLayer, /mutate\(\(d\) => \{/);
+  /* A socket write that fails must be reported, not swallowed. */
+  assert.match(socketLayer, /socket\.emit\('community:error'/);
+});
+
+test('an unreadable community store is never reported as "not premium"', () => {
+  assert.match(authSource, /const comm = readCommunityStrict\(\);\n\s+return \(comm\.profiles \|\| \{\}\)\[name\] \|\| null;/);
+  assert.doesNotMatch(authSource, /catch \{\n\s+return null;\n\s+\}/);
+  assert.match(authSource, /The premium store is unavailable\. Please try again\./);
+  assert.match(authSource, /premiumStoreUnavailable: storeUnavailable/);
+});
+
+test('the admin user list reads the profile map', () => {
+  const route = section(authSource, "router.get('/admin/api/users'", '/* online now:');
+  assert.match(route, /const prof = profiles\[name\] \|\| \{\}/);
+  assert.doesNotMatch(route, /const prof = comm\[name\]/);
 });
 
 test('authoritative stores are read with the schema-checked readers', () => {

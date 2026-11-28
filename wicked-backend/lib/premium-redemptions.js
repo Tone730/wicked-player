@@ -53,14 +53,13 @@ function durationFor(entry, hint = null) {
   }
   /* A plain legacy code (stored as true) has always meant 30 days. */
   if (entry === true) return 30;
-  if (isPlainObject(entry)) {
-    throw new PremiumRedemptionError(
-      503,
-      'CODE_METADATA_UNKNOWN',
-      'This code cannot be redeemed right now. Please try again later.',
-    );
-  }
-  return 30;
+  /* Every other shape is corrupt metadata: the duration cannot be
+     established, so the redemption fails closed instead of guessing. */
+  throw new PremiumRedemptionError(
+    503,
+    'CODE_METADATA_UNKNOWN',
+    'This code cannot be redeemed right now. Please try again later.',
+  );
 }
 
 function commitRedemption(community, redemption, code) {

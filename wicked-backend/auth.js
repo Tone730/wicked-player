@@ -29,6 +29,7 @@ const {
   readCodesStore,
   readRewardsStore,
 } = require('./lib/premium-store');
+const referralRewards = require('./lib/referral-rewards');
 
 const DATA_DIR = path.join(__dirname, 'data');
 const USERS_FILE = path.join(DATA_DIR, 'accounts.json');
@@ -202,25 +203,33 @@ function serveFile(res, name, status = 200) {
   res.status(status).sendFile(p);
 }
 function premiumProfile(name) {
-  /* A broken community store must never be read as "no premium" and then
-     written back as an empty document, so the read fails closed. */
-  try {
-    const comm = readCommunityStrict();
-    return (comm.profiles || {})[name] || null;
-  } catch {
-    return null;
-  }
+  /* A broken community store must never be read as "no premium": the caller
+     has to be able to tell a missing profile from an unavailable store, so
+     the read fails closed and the caller reports it. */
+  const comm = readCommunityStrict();
+  return (comm.profiles || {})[name] || null;
 }
 
 function injectUser(html, user) {
   if (!user) return html;
-  const pp = premiumProfile(user.username);
+  let pp = null;
+  let storeUnavailable = false;
+  try {
+    pp = premiumProfile(user.username);
+  } catch (error) {
+    /* The app still loads so the community stays reachable, but the premium
+       state is marked unknown instead of claiming the account is not
+       premium. */
+    storeUnavailable = true;
+    process.stderr.write(`[auth] premium state unavailable: ${error && error.message || error}\n`);
+  }
   const info = JSON.stringify({
     username: user.username,
     role: user.account.role,
     discord: user.account.discord || null,
-    premium: premiumActive(pp),
-    premiumUntil: pp && pp.premiumUntil || null,
+    premium: storeUnavailable ? null : premiumActive(pp),
+    premiumUntil: storeUnavailable ? null : (pp && pp.premiumUntil || null),
+    premiumStoreUnavailable: storeUnavailable,
   });
   // Inject at the START of <head> so bundled scripts (account chip, community
   // identity) can read the session user before they initialize.
@@ -238,7 +247,15 @@ router.get('/auth/me', (req, res) => {
   const ban = isBannedNow(u.account);
   if (ban) return res.json({ user: null, banned: ban });
   const a = u.account;
-  const pp = premiumProfile(u.username);
+  let pp;
+  try {
+    pp = premiumProfile(u.username);
+  } catch (error) {
+    /* An unreadable store is not the same as "not premium": the client is
+       told the store is unavailable instead of being shown a false state. */
+    process.stderr.write(`[auth] premium status unavailable: ${error && error.message || error}\n`);
+    return res.status(503).json({ error: 'The premium store is unavailable. Please try again.' });
+  }
   res.json({ user: {
     username: u.username, role: a.role, discord: a.discord || null,
     createdAt: a.createdAt,
@@ -795,6 +812,13 @@ function referralInfo(name) {
     nextRewardAt: 3,
   };
 }
+/* Which referral reward level a committed receipt belongs to. The level is
+   derived from the referral count that the receipt recorded, so two legacy
+   receipts for the same level map to the same threshold instead of counting
+   as two rewards. */
+function referralThresholdOf(row) {
+  return referralRewards.referralThresholdOf(row);
+}
 router.get('/api/referrals/me', (req, res) => {
   const u = userFromReq(req);
   if (!u) return res.status(401).json({ error: 'Login required', auth: true });
@@ -823,35 +847,50 @@ router.post('/api/referrals/apply', (req, res) => {
   const previousCount = Number(ref.referralCount) || 0;
   const count = previousCount + 1;
   const now = Date.now();
-  /* The committed receipts are the source of truth for how many referral
-     rewards were already granted, so a restart can never pay the same
-     threshold twice. */
-  const awarded = Object.values(comm.premiumRedemptions)
-    .filter((row) => row && row.kind === 'referral' && row.user === owner).length;
-  const redemptionId = `referral:${owner}:${count}`;
-  const shouldReward = count >= (awarded + 1) * 3;
-  const alreadyRewarded = Boolean(comm.premiumRedemptions[redemptionId]);
+  /* The committed receipts are the source of truth for which referral
+     thresholds were already granted. The thresholds are counted as distinct
+     reward levels, not as receipt rows: a legacy receipt pair for the same
+     threshold must not shift the next threshold and permanently skip a
+     reward. */
+  const grantedThresholds = referralRewards.grantedReferralThresholds(comm.premiumRedemptions, owner);
+  const missing = referralRewards.missingReferralThresholds(grantedThresholds, count);
 
   ref.referralCount = count;
   me.referredBy = owner;
 
-  if (shouldReward && !alreadyRewarded) {
-    const granted = grantPremiumDays(comm.profiles, owner, 7, 'referral:' + count, now);
-    comm.premiumRedemptions[redemptionId] = {
+  const receipts = [];
+  for (const threshold of missing) {
+    /* The receipt id is keyed by the threshold, not by the referral count, so
+       the same threshold can never be paid twice even when the count is
+       restored and the request is retried. */
+    const redemptionId = referralRewards.referralRedemptionId(owner, threshold);
+    if (comm.premiumRedemptions[redemptionId]) {
+      grantedThresholds.add(threshold);
+      continue;
+    }
+    const granted = grantPremiumDays(comm.profiles, owner, 7, `referral:${threshold * 3}`, now);
+    const receipt = {
       id: redemptionId,
       kind: 'referral',
       user: owner,
       redeemedBy: owner,
-      issuedBy: 'referral:' + count,
-      code: 'referral:' + count,
+      issuedBy: `referral:${threshold * 3}`,
+      code: `referral:${threshold * 3}`,
       days: 7,
       at: now,
       redeemedAt: now,
       status: 'redeemed',
       autoRedeemed: true,
       until: granted.until,
-      source: 'referral:' + count,
+      source: `referral:${threshold * 3}`,
+      threshold,
     };
+    comm.premiumRedemptions[redemptionId] = receipt;
+    grantedThresholds.add(threshold);
+    receipts.push(receipt);
+  }
+
+  if (receipts.length) {
     try {
       /* The grant and its receipt land in one community write, and a lifetime
          recipient keeps lifetime instead of being downgraded to 7 days. */
@@ -863,26 +902,24 @@ router.post('/api/referrals/apply', (req, res) => {
       delete me.referredBy;
       return res.status(503).json({ error: 'The referral reward could not be saved. Please try again.' });
     }
-    ref.referralRewarded = awarded + 1;
-    logRedemption(comm.premiumRedemptions[redemptionId]);
-    appendActivity('referral-reward', req, { owner, count, redemptionId, status: 'redeemed' });
-    try { if (premiumRedemptionEmitter) premiumRedemptionEmitter(comm.premiumRedemptions[redemptionId]); } catch {}
-  } else if (shouldReward && alreadyRewarded) {
-    /* The grant is already committed; only the mirror needs reconciling. */
-    ref.referralRewarded = Math.max(Number(ref.referralRewarded) || 0, awarded);
+    for (const receipt of receipts) {
+      logRedemption(receipt);
+      appendActivity('referral-reward', req, {
+        owner, threshold: receipt.threshold, redemptionId: receipt.id, status: 'redeemed',
+      });
+      try { if (premiumRedemptionEmitter) premiumRedemptionEmitter(receipt); } catch {}
+    }
   }
   /* The mirror always follows the committed receipts, so a restart can never
      re-pay a threshold that was already granted. */
-  const awardedNow = Object.values(comm.premiumRedemptions)
-    .filter((row) => row && row.kind === 'referral' && row.user === owner).length;
-  ref.referralRewarded = Math.max(Number(ref.referralRewarded) || 0, awardedNow);
+  ref.referralRewarded = Math.max(Number(ref.referralRewarded) || 0, grantedThresholds.size);
 
   if (!saveUsers()) {
     /* The premium receipt is authoritative. If the account mirror could not be
        written, the referral is not acknowledged so it can be retried. */
     ref.referralCount = previousCount;
     delete me.referredBy;
-    if (shouldReward && !alreadyRewarded) {
+    if (receipts.length) {
       process.stderr.write('[auth] referral account save failed after premium grant\n');
     }
     return res.status(503).json({ error: 'The referral could not be saved. Please try again.' });
@@ -1134,7 +1171,7 @@ router.get('/admin/api/users', requireAdmin, (req, res) => {
   for (const h of (lib.history || [])) plays[h.user || 'guest'] = (plays[h.user || 'guest'] || 0) + 1;
 
   const out = Object.entries(users).map(([name, a]) => {
-    const prof = comm[name] || {};
+    const prof = profiles[name] || {};
     const st = listens[name] || {};
     const p = premiumActive(prof);
     return {

@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { normalizeCommunityState } = require('./premium-store');
+const { PremiumStoreError, isPlainObject, normalizeCommunityState } = require('./premium-store');
 
 const GIFT_COOLDOWN_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -30,7 +30,17 @@ function accountBanned(account, now) {
    entitlement. The caller owns persistence so related audit state can be
    committed in the same atomic write. */
 function grantPremiumDays(profiles, name, days, source, now = Date.now()) {
-  const profile = profiles[name] || {};
+  if (!isPlainObject(profiles)) {
+    throw new PremiumStoreError('The community profile map has an invalid shape.');
+  }
+  const existing = profiles[name];
+  /* A profile that is not a plain object would lose the entitlement when the
+     document is serialized, so the grant is refused before anything is
+     committed. */
+  if (existing !== undefined && existing !== null && !isPlainObject(existing)) {
+    throw new PremiumStoreError(`The community profile '${name}' has an invalid shape.`);
+  }
+  const profile = existing || {};
   const lifetime = profile.premium === true
     && (profile.premiumUntil === null || profile.premiumUntil === undefined);
   if (lifetime) {
