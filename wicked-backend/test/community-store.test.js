@@ -43,6 +43,13 @@ test('a document with a null profile map is rejected instead of normalized away'
   fs.rmSync(dir, { recursive: true, force: true });
 });
 
+test('a document with a corrupt premium section is rejected by every writer', () => {
+  const { dir, store } = tempStore({ profiles: {}, premiumRedemptions: [] });
+  assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);
+  assert.equal(store.save({ profiles: {} }), false);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
 test('a profile that is not a plain object is rejected', () => {
   const { dir, store } = tempStore({ profiles: { alice: [] } });
   assert.throws(() => store.load(), (error) => error instanceof CommunityStoreError);

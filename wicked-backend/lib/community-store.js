@@ -27,8 +27,17 @@ function isPlainObject(value) {
 
 /* Sections the community document always owns. A missing section is created
    for migration; a section that is present but null or has the wrong type is
-   corruption and raises instead of being normalized away. */
-const COMMUNITY_SECTIONS = ['profiles', 'chat', 'chatRooms'];
+   corruption and raises instead of being normalized away. The premium
+   sections are checked here as well, so every writer of this document agrees
+   on what a valid document looks like. */
+const COMMUNITY_SECTIONS = [
+  'profiles',
+  'chat',
+  'chatRooms',
+  'premiumRedemptions',
+  'premiumCodeRedemptions',
+  'giftRequests',
+];
 
 function validateCommunityDocument(doc) {
   if (!isPlainObject(doc)) {
