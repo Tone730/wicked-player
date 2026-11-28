@@ -57,15 +57,20 @@ if ($indexHtml -notmatch 'index-2kADS7Vh-p4\.js\?v=3517') { Write-Host '!! index
 Write-Host '[2/3] packaging exe...' -ForegroundColor Gray
 Push-Location $PSScriptRoot
 try {
-  npx.cmd electron-builder -w
+  # The output directory can be overridden so a stale lock on the previous
+  # installer (antivirus, a stuck UAC prompt) cannot block the release.
+  $outDir = Join-Path $PSScriptRoot 'dist'
+  if ($env:WP_BUILD_OUT) { $outDir = $env:WP_BUILD_OUT }
+  npx.cmd electron-builder -w --config.directories.output=$outDir
   if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE" }
-  node make-latest.js
+  node make-latest.js $outDir
   if ($LASTEXITCODE -ne 0) { throw "make-latest.js failed with exit code $LASTEXITCODE" }
 } finally {
   Pop-Location
 }
 
 $dist = Join-Path $PSScriptRoot 'dist'
+if ($env:WP_BUILD_OUT) { $dist = $env:WP_BUILD_OUT }
 $assets = @(
   @{ n = "Wicked-Player-Setup-$V.exe"; p = Join-Path $dist "Wicked Player Setup $V.exe" },
   @{ n = "Wicked-Player-Setup-$V.exe.blockmap"; p = Join-Path $dist "Wicked Player Setup $V.exe.blockmap" },

@@ -28,6 +28,13 @@ test('the overlay page and its helpers ship with the installer', () => {
   assert.doesNotMatch(builder, /overlay-window\.js/);
 });
 
+test('the overlay window is named, not "overlay.html"', () => {
+  /* Without a title the window shows up as "overlay.html" in the task switcher
+     and the accessibility tree, which reads like a broken build. */
+  assert.match(overlayHtml, /<title>Wicked Overlay<\/title>/);
+  assert.match(mainSource, /title: "Wicked Overlay"/);
+});
+
 test('the overlay window loads the local page, not a hosted URL', () => {
   const create = section(mainSource, 'function createOverlay()', 'function getSavedBounds()');
   assert.match(create, /overlay\.loadFile\(path\.join\(__dirname, "overlay\.html"\)\)/);
