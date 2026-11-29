@@ -41,6 +41,7 @@ Install once and the app auto-updates from GitHub (`latest.yml`). Existing insta
 - **More keyless music** — Audius joins the search providers and streams full-length tracks without a key.
 - **Reserved usernames** — names owned by the app can no longer be registered by a visitor.
 - **Robust uploads** — a recorded clip is typed by its bytes, and a data URL with codec parameters (`audio/webm;codecs=opus`) no longer fails to upload.
+- **A named overlay window** — the overlay is called "Wicked Overlay" in the task switcher instead of "overlay.html".
 
 ## What's in v3.5.16
 
