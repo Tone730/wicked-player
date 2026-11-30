@@ -10,6 +10,8 @@ const builder = fs.readFileSync(path.join(electronDir, 'electron-builder.yml'), 
 const mainSource = fs.readFileSync(path.join(electronDir, 'main.js'), 'utf8').replace(/\r\n/g, '\n');
 const overlayHtml = fs.readFileSync(path.join(electronDir, 'overlay.html'), 'utf8').replace(/\r\n/g, '\n');
 const preloadSource = fs.readFileSync(path.join(electronDir, 'preload.js'), 'utf8').replace(/\r\n/g, '\n');
+const registrySource = fs.readFileSync(path.join(electronDir, 'overlay-state.js'), 'utf8').replace(/\r\n/g, '\n');
+const registry = require('../overlay-state.js');
 
 function section(source, start, end) {
   const from = source.indexOf(start);
@@ -104,4 +106,88 @@ test('the overlay page is wired to the preload bridge', () => {
   assert.match(overlayHtml, /wu\.onOverlaySettings\(/);
   assert.match(overlayHtml, /wu\.overlayCmd\(/);
   assert.match(overlayHtml, /wu\.winctl\('overlay'\)/);
+});
+
+/* ---------- the skin library ---------- */
+
+test('every registered skin has a style block in the overlay page', () => {
+  /* A skin without CSS would render as an unstyled box. */
+  for (const skin of registry.OVERLAY_SKINS) {
+    assert.ok(
+      overlayHtml.includes('.skin-' + skin + '{') || overlayHtml.includes('.skin-' + skin + ' '),
+      'no style block for the skin: ' + skin
+    );
+  }
+});
+
+test('the overlay page and the app share one skin registry', () => {
+  /* Two registries would drift: the page would offer a skin the main
+     process refuses, or the other way round. */
+  assert.match(overlayHtml, /<script src="overlay-state\.js"><\/script>/);
+  assert.match(overlayHtml, /window\.WPOverlay/);
+  assert.match(registrySource, /window\.WPOverlay\s*=/);
+  assert.match(mainSource, /require\('\.\/overlay-state\.js'\)/);
+  /* The page must not carry its own copy of the skin list. */
+  assert.doesNotMatch(overlayHtml, /id:\s*'winamp3'/);
+});
+
+test('premium skins are locked for accounts without premium', () => {
+  /* The page locks them ... */
+  const build = section(overlayHtml, 'function buildSkinSelect()', 'function fmt(sec)');
+  assert.match(build, /s\.premium && S\.premiumKnown && !S\.premium/);
+  assert.match(build, /o\.disabled = locked/);
+  /* ... and the main process refuses them, so the renderer is not trusted. */
+  const ui = section(mainSource, "} else if (c === 'ui') {", "} else if (c === 'click-through')");
+  assert.match(ui, /mergeOverlaySettings\(/);
+  assert.match(ui, /overlayEntitlement\.known \? \{ premium: !!overlayEntitlement\.premium \} : undefined/);
+});
+
+test('the premium entitlement comes from the server and survives a hiccup', () => {
+  assert.match(mainSource, /\/api\/premium\/status/);
+  assert.match(mainSource, /credentials:\s*'include'/);
+  /* A failed check keeps the previous answer instead of locking the skins. */
+  assert.match(mainSource, /if \(!next \|\| next\.known !== true\) return false;/);
+  /* The answer is cached so an offline start still shows the right locks. */
+  assert.match(mainSource, /overlay-entitlement\.json/);
+  /* A timed gift that expired never unlocks the skins. */
+  assert.match(mainSource, /expired = !permanent && until > 0 && until <= Date\.now\(\)/);
+  /* The check runs on load, when the overlay opens and on a timer. */
+  assert.match(mainSource, /refreshOverlayEntitlement\(\)/);
+  assert.match(mainSource, /10 \* 60 \* 1000/);
+});
+
+test('the overlay stays cheap: no animation loop and nothing fetched', () => {
+  /* The overlay floats over a game, so it must not cost frames. */
+  assert.doesNotMatch(overlayHtml, /requestAnimationFrame/);
+  assert.doesNotMatch(overlayHtml, /@keyframes/);
+  assert.doesNotMatch(overlayHtml, /animation\s*:/);
+  assert.doesNotMatch(overlayHtml, /@import/);
+  /* No stylesheet, font or picture is fetched from the network. */
+  assert.doesNotMatch(overlayHtml, /<link[^>]+stylesheet/i);
+  assert.doesNotMatch(overlayHtml, /https?:\/\/[^"'\s]*\.(?:css|woff2?|ttf|png|jpe?g|gif|webp)/i);
+  /* Exactly one timer: the "is the player still there" check. */
+  const timers = overlayHtml.match(/setInterval\(/g) || [];
+  assert.strictEqual(timers.length, 1, 'the overlay page must use exactly one setInterval');
+  assert.doesNotMatch(overlayHtml, /setTimeout\(/);
+});
+
+test('the custom background is a local file that the main process writes', () => {
+  /* The page only picks the file; the bytes are written by the main
+     process so the picture survives a restart. */
+  assert.match(overlayHtml, /customBgBytes/);
+  assert.match(overlayHtml, /customBgType/);
+  assert.match(mainSource, /function saveCustomBackground\(/);
+  assert.match(mainSource, /pathToFileURL/);
+  assert.match(mainSource, /overlay-background\./);
+  /* A remote background is never accepted. */
+  assert.match(registrySource, /\^file:\\\/\\\//);
+  /* The size is capped so a huge picture cannot fill the disk. */
+  assert.match(mainSource, /CUSTOM_BG_MAX_BYTES/);
+});
+
+test('the overlay settings survive a restart', () => {
+  assert.match(mainSource, /overlay-settings\.json/);
+  for (const key of ['accent', 'font', 'opacity', 'scale', 'showArt', 'customBg']) {
+    assert.match(mainSource, new RegExp('overlaySettings\\.' + key));
+  }
 });

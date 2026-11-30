@@ -5,102 +5,334 @@
 <title>Wicked Overlay</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;-webkit-user-select:none;user-select:none}
-html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit','Segoe UI',sans-serif}
-#root{height:100vh;display:flex;flex-direction:column;border-radius:14px;overflow:hidden;
-  background:linear-gradient(160deg,rgba(18,16,31,.97),rgba(10,8,20,.98));
-  border:1px solid rgba(168,85,247,.4);box-shadow:0 10px 40px rgba(0,0,0,.6)}
-#drag{height:22px;flex:0 0 auto;display:flex;align-items:center;padding:0 10px;
-  -webkit-app-region:drag;background:rgba(255,255,255,.04)}
-#drag .ttl{flex:1;font-size:8px;letter-spacing:2px;font-weight:800;color:rgba(244,242,255,.4)}
-#drag button{-webkit-app-region:no-drag;background:none;border:none;color:rgba(244,242,255,.45);
-  cursor:pointer;font-size:11px;padding:1px 4px;border-radius:4px}
-#drag button:hover{color:#fff;background:rgba(255,255,255,.1)}
-#root.passthrough{opacity:.82}
+[hidden]{display:none!important}
+html,body{background:transparent;overflow:hidden;height:100%}
+body{
+  /* Theme tokens. A skin only overrides the ones it needs; the user accent
+     wins over the skin accent so the same colour works on every skin. */
+  --fg:#f4f2ff;
+  --fg-dim:rgba(244,242,255,.55);
+  --fg-faint:rgba(244,242,255,.38);
+  --accent:var(--accent-user,var(--skin-accent,#a855f7));
+  --accent-fg:#fff;
+  --bg:linear-gradient(160deg,rgba(18,16,31,.97),rgba(10,8,20,.98));
+  --bg-color:transparent;
+  --border:1px solid rgba(168,85,247,.4);
+  --radius:14px;
+  --shadow:0 10px 40px rgba(0,0,0,.6);
+  --drag-bg:rgba(255,255,255,.04);
+  --panel:rgba(255,255,255,.06);
+  --panel-border:1px solid rgba(255,255,255,.12);
+  --btn-bg:rgba(255,255,255,.08);
+  --btn-fg:#f4f2ff;
+  --btn-border:1px solid rgba(255,255,255,.12);
+  --title-weight:800;
+  --art-radius:8px;
+  --art-size:4em;
+  --track:rgba(255,255,255,.12);
+  --status-bg:rgba(10,8,20,.95);
+  font-family:var(--font-stack,'Outfit','Segoe UI',sans-serif);
+}
+#root{height:100vh;display:flex;flex-direction:column;border-radius:var(--radius);overflow:hidden;
+  background:var(--bg);background-color:var(--bg-color);
+  border:var(--border);box-shadow:var(--shadow);
+  opacity:var(--opacity,1);
+  font-family:var(--font-stack,'Outfit','Segoe UI',sans-serif);
+  font-size:calc(13px * var(--scale,1));position:relative}
+/* The user's own background picture sits behind the skin. */
+#root::before{content:'';position:absolute;inset:0;z-index:0;pointer-events:none;
+  background-image:var(--user-bg,none);background-size:cover;background-position:center;
+  opacity:var(--user-bg-opacity,.32)}
+#drag,#body,#foot,#opts{position:relative;z-index:1}
+#drag{height:1.7em;flex:0 0 auto;display:flex;align-items:center;padding:0 .8em;
+  -webkit-app-region:drag;background:var(--drag-bg)}
+#drag .ttl{flex:1;font-size:.62em;letter-spacing:.18em;font-weight:800;color:var(--fg-faint);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#drag .prem{color:#ffd27a;letter-spacing:0;margin-left:.35em}
+#drag button{-webkit-app-region:no-drag;background:none;border:none;color:var(--fg-faint);
+  cursor:pointer;font-size:.85em;padding:.1em .35em;border-radius:4px;line-height:1}
+#drag button:hover{color:var(--fg);background:rgba(255,255,255,.1)}
+#root.passthrough{opacity:calc(var(--opacity,1) * .82)}
 #root.passthrough #drag button#btnPass{color:#5eead4}
-#body{flex:1;display:flex;align-items:center;gap:10px;padding:6px 12px;min-height:0}
-#art{width:52px;height:52px;border-radius:8px;flex:0 0 auto;
-  background:rgba(255,255,255,.06) center/cover no-repeat}
+#body{flex:1;display:flex;align-items:center;gap:.8em;padding:.45em .9em;min-height:0}
+#art{width:var(--art-size);height:var(--art-size);border-radius:var(--art-radius);flex:0 0 auto;
+  background:var(--panel) center/cover no-repeat;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+#root.no-art #art{display:none}
 #meta{flex:1;min-width:0}
-#title{font-weight:800;font-size:13px;color:#f4f2ff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#artist{font-size:11px;color:rgba(244,242,255,.55);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:1px}
-#times{font-size:9px;color:rgba(244,242,255,.4);margin-top:4px;font-variant-numeric:tabular-nums}
-#seek{margin-top:4px;height:5px;border-radius:3px;background:rgba(255,255,255,.12);cursor:pointer;position:relative}
-#seekFill{height:100%;border-radius:3px;width:0%;background:linear-gradient(90deg,#a855f7,#ec4899)}
-#btns{display:flex;gap:5px;align-items:center;flex:0 0 auto}
-#btns button{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);color:#f4f2ff;
-  border-radius:9px;width:32px;height:32px;cursor:pointer;font-size:12px}
-#btns .play{width:40px;height:40px;font-size:14px;background:linear-gradient(135deg,#a855f7,#ec4899);border:none;color:#fff}
-#btns button:hover{border-color:#a855f7}
+#title{font-weight:var(--title-weight);font-size:1em;color:var(--fg);line-height:1.25;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#artist{font-size:.85em;color:var(--fg-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:.08em}
+#times{font-size:.7em;color:var(--fg-faint);margin-top:.3em;font-variant-numeric:tabular-nums}
+#seek{margin-top:.35em;height:.42em;border-radius:999px;background:var(--track);cursor:pointer;position:relative}
+#seekFill{height:100%;border-radius:999px;width:0%;background:var(--accent)}
+#btns{display:flex;gap:.4em;align-items:center;flex:0 0 auto}
+#btns button{background:var(--btn-bg);border:var(--btn-border);color:var(--btn-fg);
+  border-radius:.7em;width:2.5em;height:2.5em;cursor:pointer;font-size:.95em;line-height:1;
+  display:flex;align-items:center;justify-content:center;padding:0}
+#btns .play{width:3.1em;height:3.1em;font-size:1.1em;background:var(--accent);border-color:transparent;color:var(--accent-fg)}
+#btns button:hover{border-color:var(--accent);color:var(--fg)}
 #btns button:disabled{opacity:.3;cursor:default}
 #btns .liked{color:#ec4899;border-color:#ec4899}
-#vol{width:56px;height:20px;-webkit-appearance:none;appearance:none;background:transparent}
-#vol::-webkit-slider-thumb{-webkit-appearance:none;width:11px;height:11px;border-radius:50%;background:#a855f7;cursor:pointer}
-#vol::-webkit-slider-runnable-track{height:4px;border-radius:2px;background:rgba(255,255,255,.15)}
-#foot{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:3px 10px 6px}
-#foot select{background:rgba(255,255,255,.08);color:#f4f2ff;border:1px solid rgba(255,255,255,.12);
-  border-radius:6px;font-size:10px;padding:2px 4px;font-family:inherit;cursor:pointer}
+#vol{width:4.4em;height:1.4em;-webkit-appearance:none;appearance:none;background:transparent}
+#vol::-webkit-slider-thumb{-webkit-appearance:none;width:.85em;height:.85em;border-radius:50%;background:var(--accent);cursor:pointer}
+#vol::-webkit-slider-runnable-track{height:.3em;border-radius:.2em;background:var(--track)}
+#foot{flex:0 0 auto;display:flex;align-items:center;gap:.45em;padding:.25em .8em .45em}
+#foot select{flex:0 0 auto;background:var(--panel);color:var(--fg);border:var(--panel-border);
+  border-radius:.5em;font-size:.72em;padding:.2em .3em;font-family:inherit;cursor:pointer;max-width:12em}
 #foot .sp{flex:1}
-#foot .hint{font-size:8px;color:rgba(244,242,255,.3)}
+#foot .hint{flex:0 1 auto;min-width:0;font-size:.62em;color:var(--fg-faint);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#foot button{flex:0 0 auto;background:var(--panel);border:var(--panel-border);color:var(--fg-dim);border-radius:.5em;
+  font-size:.75em;cursor:pointer;padding:.15em .4em;line-height:1.3;font-family:inherit}
+#foot button:hover{color:var(--fg)}
+#foot button.lock{color:#ffd27a;border-color:rgba(255,210,122,.4)}
+/* options drawer */
+#opts{position:absolute;left:0;right:0;top:1.7em;bottom:0;z-index:9;display:flex;flex-wrap:wrap;
+  align-items:center;gap:.7em;padding:.8em .9em;overflow:auto;
+  background:linear-gradient(180deg,rgba(12,10,22,.98),rgba(8,7,16,.99))}
+#opts .fld{display:flex;align-items:center;gap:.35em;font-size:.72em;color:var(--fg-dim)}
+#opts label{display:flex;align-items:center;gap:.35em;font-size:.72em;color:var(--fg-dim);cursor:pointer}
+#opts input[type=color]{width:1.7em;height:1.4em;border:1px solid var(--panel-border);background:none;padding:0;cursor:pointer}
+#opts input[type=range]{width:5em;accent-color:var(--accent)}
+#opts select{background:var(--panel);color:var(--fg);border:var(--panel-border);border-radius:.4em;
+  font-size:1em;padding:.15em .25em;font-family:inherit}
+#opts input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+#opts .filebtn{background:var(--panel);border:var(--panel-border);border-radius:.4em;
+  padding:.15em .4em;color:var(--fg-dim);cursor:pointer;white-space:nowrap}
+#opts .filebtn:hover{color:var(--fg)}
+#opts .bgname{font-size:.9em;color:var(--fg-faint);max-width:9em;overflow:hidden;
+  text-overflow:ellipsis;white-space:nowrap}
+#opts .note{width:100%;font-size:.7em;color:var(--fg-faint);line-height:1.5}
+#opts .note b{color:#ffd27a}
 /* states */
 #status{position:absolute;inset:0;display:none;align-items:center;justify-content:center;flex-direction:column;
-  gap:6px;background:rgba(10,8,20,.95);z-index:10;border-radius:14px}
-#status .big{font-size:13px;font-weight:700;color:#f4f2ff}
-#status .small{font-size:10px;color:rgba(244,242,255,.45)}
+  gap:.4em;background:var(--status-bg);z-index:10;border-radius:var(--radius)}
+#status .big{font-size:1em;font-weight:700;color:var(--fg)}
+#status .small{font-size:.78em;color:var(--fg-dim)}
 /* compact mode */
-#root.compact #body{padding:2px 8px;gap:6px}
-#root.compact #art{width:32px;height:32px}
-#root.compact #title{font-size:11px}
-#root.compact #artist{display:none}
-#root.compact #times{display:none}
-#root.compact #btns button{width:24px;height:24px;font-size:10px}
-#root.compact #btns .play{width:28px;height:28px}
+#root.compact #body{padding:.2em .6em;gap:.5em}
+#root.compact #art{width:2.4em;height:2.4em}
+#root.compact #artist,#root.compact #times{display:none}
+#root.compact #btns button{width:1.9em;height:1.9em;font-size:.8em}
+#root.compact #btns .play{width:2.2em;height:2.2em}
 #root.compact #vol{display:none}
-/* skins */
-.skin-winamp #root{background:linear-gradient(180deg,#3a3d36,#141512);border:3px solid #0a0b09;border-radius:4px}
-.skin-winamp #body{background:linear-gradient(180deg,#0e1210,#050706);border:2px solid #14150f;position:relative;overflow:hidden;margin:2px 6px;border-radius:3px}
-.skin-winamp #body::after{content:'';position:absolute;inset:0;pointer-events:none;background:repeating-linear-gradient(0deg,rgba(0,0,0,.2) 0 1px,transparent 1px 3px)}
-.skin-winamp #title{color:#29e07f;font-family:Consolas,monospace;text-shadow:0 0 5px rgba(41,224,127,.6)}
-.skin-winamp #artist{color:#8fbf9f;font-family:Consolas,monospace}
-.skin-winamp #seekFill{background:#29e07f}
-.skin-winamp #btns .play{background:#29e07f;color:#000}
-.skin-xbox #root{background:linear-gradient(160deg,#eef1f4,#d5dae0);border:1px solid #9aa0ab;border-radius:20px}
-.skin-xbox #title{color:#23350a}.skin-xbox #artist{color:#5d7a33}
-.skin-xbox #seekFill{background:linear-gradient(90deg,#9bf00b,#5faa06)}
-.skin-xbox #btns .play{background:radial-gradient(circle at 35% 30%,#c5ff4d,#76c407);color:#fff;border-color:#5faa06}
-.skin-wmp #root{background:linear-gradient(180deg,#1b3a6b,#0a1830);border:2px solid #6d9bd8;border-radius:8px}
-.skin-wmp #title{color:#eaf3ff}.skin-wmp #artist{color:#9dbce6}
-.skin-wmp #seekFill{background:linear-gradient(90deg,#ff9a2e,#ffc46e)}
-.skin-wmp #btns .play{background:linear-gradient(180deg,#ffb35c,#f07f10);color:#3a1d00}
-.skin-ipod #root{background:linear-gradient(145deg,#f8f9fb,#c3c8d0);border:1px solid #9aa0ab;border-radius:24px}
-.skin-ipod #body{background:linear-gradient(180deg,#cdd3da,#b4bac2);border:2px solid #868c97;border-radius:6px}
-.skin-ipod #title{color:#16181d}.skin-ipod #artist{color:#454a53}
-.skin-ipod #seekFill{background:#16181d}
-.skin-ipod #btns button{background:linear-gradient(180deg,#eef0f3,#c9cdd4);color:#2b2e35;border-color:#868c97}
-.skin-ipod #btns .play{background:#2b2e35;color:#fff;border-color:#000}
-.skin-alien #root{background:radial-gradient(ellipse at 50% 0%,#062d12,#010d06);border:2px solid #39ff14;border-radius:50px;
-  box-shadow:0 0 20px rgba(57,255,20,.3)}
-.skin-alien #title{color:#39ff14;text-shadow:0 0 8px rgba(57,255,20,.8)}
-.skin-alien #artist{color:#22c006}
-.skin-alien #seekFill{background:#39ff14}
-.skin-alien #btns .play{background:#39ff14;color:#000;border-color:#39ff14}
-/* "Small" and "Minimal" are the two low-key skins. */
-.skin-small #root{background:linear-gradient(160deg,rgba(18,16,31,.97),rgba(10,8,20,.98));border:1px solid rgba(168,85,247,.4);border-radius:14px}
-.skin-small #drag{height:18px}
-.skin-small #art{width:42px;height:42px;border-radius:10px}
-.skin-small #title{font-size:12px}
-.skin-minimal #root{background:rgba(12,11,20,.92);border:1px solid rgba(255,255,255,.08);border-radius:8px}
-.skin-minimal #drag{background:none;height:16px}
-.skin-minimal #art{width:36px;height:36px;border-radius:6px}
-.skin-minimal #title{color:#f4f2ff;font-size:11.5px}
-.skin-minimal #artist{color:rgba(244,242,255,.55)}
-.skin-minimal #foot{display:none}
-.skin-minimal #seekFill{background:rgba(168,85,247,.9)}
+#root.compact #drag{height:1.3em}
+/* ---------- skins ----------
+   Every skin is registered in overlay-state.js. A skin only has to set the
+   tokens it wants to change; the shared rules above do the rest. */
+.skin-small{--bg:linear-gradient(160deg,rgba(18,16,31,.97),rgba(10,8,20,.98));
+  --border:1px solid rgba(168,85,247,.4);--radius:14px;--shadow:0 10px 40px rgba(0,0,0,.6);
+  --fg:#f4f2ff;--skin-accent:#a855f7;--drag-bg:rgba(255,255,255,.04);
+  --panel:rgba(255,255,255,.06);--panel-border:1px solid rgba(255,255,255,.12);
+  --btn-bg:rgba(255,255,255,.08);--btn-fg:#f4f2ff;--btn-border:1px solid rgba(255,255,255,.12);
+  --art-radius:10px;--art-size:4.2em;--track:rgba(255,255,255,.12)}
+.skin-minimal{--bg:rgba(12,11,20,.92);--bg-color:transparent;--border:1px solid rgba(255,255,255,.08);
+  --radius:8px;--shadow:none;--fg:#f4f2ff;--skin-accent:#a855f7;--drag-bg:transparent;
+  --panel:rgba(255,255,255,.05);--panel-border:1px solid rgba(255,255,255,.08);
+  --btn-bg:transparent;--btn-fg:#f4f2ff;--btn-border:1px solid rgba(255,255,255,.08);
+  --art-radius:6px;--art-size:3.4em;--track:rgba(255,255,255,.1)}
+.skin-minimal #drag{height:1.2em}
+.skin-minimal #foot .hint{display:none}
+.skin-winamp{--bg:linear-gradient(180deg,#3a3d36,#141512);--border:3px solid #0a0b09;--radius:4px;
+  --shadow:0 8px 26px rgba(0,0,0,.7);--fg:#29e07f;--fg-dim:#8fbf9f;--fg-faint:#5d8069;
+  --skin-accent:#29e07f;--accent-fg:#000;--drag-bg:#22251f;--panel:#0e1210;--panel-border:2px solid #14150f;
+  --btn-bg:#232720;--btn-fg:#cfe8d8;--btn-border:1px solid #0b0d09;--art-radius:2px;--art-size:3.6em;
+  --track:#1d2a21}
+.skin-winamp #body{background:linear-gradient(180deg,#0e1210,#050706);border:2px solid #14150f;
+  position:relative;overflow:hidden;margin:.15em .4em;border-radius:3px}
+.skin-winamp #body::after{content:'';position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(0,0,0,.18) 0 1px,transparent 1px 3px)}
+.skin-winamp #title{text-shadow:0 0 5px rgba(41,224,127,.6)}
+.skin-xbox{--bg:linear-gradient(160deg,#eef1f4,#d5dae0);--border:1px solid #9aa0ab;--radius:20px;
+  --shadow:0 8px 26px rgba(0,0,0,.35);--fg:#23350a;--fg-dim:#5d7a33;--fg-faint:#7b8f5c;
+  --skin-accent:#76c407;--accent-fg:#fff;--drag-bg:rgba(0,0,0,.04);--panel:rgba(0,0,0,.05);
+  --panel-border:1px solid rgba(0,0,0,.12);--btn-bg:rgba(255,255,255,.7);--btn-fg:#23350a;
+  --btn-border:1px solid rgba(0,0,0,.15);--art-radius:6px;--art-size:3.8em;--track:rgba(0,0,0,.15);
+  --status-bg:rgba(240,243,246,.96)}
+.skin-xbox #btns .play{background:radial-gradient(circle at 35% 30%,#c5ff4d,#76c407)}
+.skin-wmp{--bg:linear-gradient(180deg,#1b3a6b,#0a1830);--border:2px solid #6d9bd8;--radius:8px;
+  --shadow:0 8px 30px rgba(0,0,0,.55);--fg:#eaf3ff;--fg-dim:#9dbce6;--fg-faint:#6f8fbd;
+  --skin-accent:#f07f10;--accent-fg:#3a1d00;--drag-bg:rgba(255,255,255,.06);
+  --panel:rgba(255,255,255,.08);--panel-border:1px solid rgba(255,255,255,.18);
+  --btn-bg:rgba(255,255,255,.12);--btn-fg:#eaf3ff;--btn-border:1px solid rgba(255,255,255,.2);
+  --art-radius:4px;--art-size:3.6em;--track:rgba(255,255,255,.2)}
+.skin-ipod{--bg:linear-gradient(145deg,#f8f9fb,#c3c8d0);--border:1px solid #9aa0ab;--radius:24px;
+  --shadow:0 8px 26px rgba(0,0,0,.35);--fg:#16181d;--fg-dim:#454a53;--fg-faint:#6d727b;
+  --skin-accent:#2b2e35;--accent-fg:#fff;--drag-bg:rgba(0,0,0,.03);--panel:rgba(255,255,255,.55);
+  --panel-border:1px solid #868c97;--btn-bg:linear-gradient(180deg,#eef0f3,#c9cdd4);--btn-fg:#2b2e35;
+  --btn-border:1px solid #868c97;--art-radius:3px;--art-size:3.4em;--track:#aab0b9;
+  --status-bg:rgba(236,239,243,.96)}
+.skin-ipod #body{background:linear-gradient(180deg,#cdd3da,#b4bac2);border:2px solid #868c97;
+  border-radius:6px;margin:.15em .4em}
+.skin-alien{--bg:radial-gradient(ellipse at 50% 0%,#062d12,#010d06);--border:2px solid #39ff14;
+  --radius:50px;--shadow:0 0 20px rgba(57,255,20,.3);--fg:#39ff14;--fg-dim:#22c006;--fg-faint:#1a8f05;
+  --skin-accent:#39ff14;--accent-fg:#000;--drag-bg:rgba(57,255,20,.08);--panel:rgba(57,255,20,.08);
+  --panel-border:1px solid rgba(57,255,20,.35);--btn-bg:rgba(57,255,20,.12);--btn-fg:#39ff14;
+  --btn-border:1px solid rgba(57,255,20,.4);--art-radius:50%;--art-size:3.4em;--track:rgba(57,255,20,.25)}
+.skin-alien #title{text-shadow:0 0 8px rgba(57,255,20,.8)}
+.skin-glass{--bg:linear-gradient(140deg,rgba(255,255,255,.22),rgba(255,255,255,.08));
+  --bg-color:rgba(30,30,40,.35);--border:1px solid rgba(255,255,255,.35);--radius:18px;
+  --shadow:0 12px 40px rgba(0,0,0,.45);--fg:#fff;--fg-dim:rgba(255,255,255,.72);
+  --fg-faint:rgba(255,255,255,.5);--skin-accent:#7dd3fc;--accent-fg:#06202e;
+  --drag-bg:rgba(255,255,255,.12);--panel:rgba(255,255,255,.16);
+  --panel-border:1px solid rgba(255,255,255,.28);--btn-bg:rgba(255,255,255,.2);--btn-fg:#fff;
+  --btn-border:1px solid rgba(255,255,255,.3);--art-radius:12px;--art-size:4em;
+  --track:rgba(255,255,255,.28);--status-bg:rgba(40,42,55,.95)}
+.skin-neon{--bg:linear-gradient(135deg,#2b1055,#7597de);--border:1px solid #ff2e97;--radius:12px;
+  --shadow:0 0 24px rgba(255,46,151,.35);--fg:#fdf2ff;--fg-dim:#f0abfc;--fg-faint:#c084fc;
+  --skin-accent:#22d3ee;--accent-fg:#03141a;--drag-bg:rgba(255,46,151,.14);--panel:rgba(0,0,0,.25);
+  --panel-border:1px solid rgba(34,211,238,.4);--btn-bg:rgba(255,46,151,.18);--btn-fg:#fdf2ff;
+  --btn-border:1px solid rgba(255,46,151,.5);--art-radius:6px;--art-size:3.8em;--track:rgba(34,211,238,.3);
+  --status-bg:rgba(43,16,85,.96)}
+.skin-retro95{--bg:linear-gradient(180deg,#c0c0c0,#a8a8a8);--border:2px outset #dfdfdf;--radius:0;
+  --shadow:4px 4px 0 rgba(0,0,0,.35);--fg:#000;--fg-dim:#202020;--fg-faint:#404040;
+  --skin-accent:#000080;--accent-fg:#fff;--drag-bg:linear-gradient(90deg,#000080,#1084d0);
+  --panel:#c0c0c0;--panel-border:1px solid #808080;--btn-bg:#c0c0c0;--btn-fg:#000;
+  --btn-border:1px outset #dfdfdf;--art-radius:0;--art-size:3.4em;--track:#808080;
+  --status-bg:rgba(192,192,192,.97)}
+.skin-retro95 #drag .ttl{color:#fff;letter-spacing:.08em}
+.skin-retro95 #btns button,.skin-retro95 #foot button,.skin-retro95 #foot select{border-radius:0}
+.skin-carbon{--bg:linear-gradient(180deg,#2b2b2b,#161616);--bg-color:#161616;--border:1px solid #000;
+  --radius:6px;--shadow:0 8px 24px rgba(0,0,0,.6);--fg:#e8e8e8;--fg-dim:#a0a0a0;--fg-faint:#7a7a7a;
+  --skin-accent:#ff6600;--accent-fg:#000;
+  --drag-bg:repeating-linear-gradient(45deg,#242424 0 3px,#1c1c1c 3px 6px);--panel:#202020;
+  --panel-border:1px solid #333;--btn-bg:#2a2a2a;--btn-fg:#e8e8e8;--btn-border:1px solid #3a3a3a;
+  --art-radius:2px;--art-size:3.6em;--track:#3a3a3a;--status-bg:rgba(22,22,22,.96)}
+.skin-bar{--bg:linear-gradient(90deg,rgba(10,9,18,.92),rgba(24,18,40,.92));
+  --border:1px solid rgba(255,255,255,.1);--radius:999px;--shadow:0 6px 20px rgba(0,0,0,.5);
+  --fg:#f4f2ff;--fg-dim:rgba(244,242,255,.6);--fg-faint:rgba(244,242,255,.4);--skin-accent:#a855f7;
+  --accent-fg:#fff;--drag-bg:transparent;--panel:rgba(255,255,255,.06);
+  --panel-border:1px solid rgba(255,255,255,.1);--btn-bg:rgba(255,255,255,.1);--btn-fg:#f4f2ff;
+  --btn-border:1px solid rgba(255,255,255,.14);--art-radius:50%;--art-size:2.6em;
+  --track:rgba(255,255,255,.16);--status-bg:rgba(12,11,20,.95)}
+.skin-bar #drag{height:1.1em;padding:0 .5em}
+.skin-bar #foot{padding:.1em .5em .2em;font-size:.85em}
+.skin-bar #foot .hint{display:none}
+.skin-bar #body{padding:.3em .8em}
+.skin-bar #artist{display:none}
+.skin-bar #times{font-size:.62em;margin-top:.1em}
+.skin-bar #btns button{width:1.9em;height:1.9em}
+/* ---------- premium skins ---------- */
+.skin-foobar{--bg:linear-gradient(180deg,#23252b,#141519);--border:1px solid #3b3f47;--radius:4px;
+  --shadow:0 8px 24px rgba(0,0,0,.6);--fg:#d8dde6;--fg-dim:#8d95a3;--fg-faint:#656d7a;
+  --skin-accent:#6ba5d8;--accent-fg:#0b1016;--drag-bg:#1b1d22;--panel:#1b1d22;
+  --panel-border:1px solid #333740;--btn-bg:#2b2f37;--btn-fg:#d8dde6;--btn-border:1px solid #3b3f47;
+  --art-radius:2px;--art-size:3.4em;--track:#33373f;--status-bg:rgba(20,21,25,.96)}
+.skin-foobar #title{font-weight:600;letter-spacing:.02em}
+.skin-amarok{--bg:linear-gradient(180deg,#2a2118,#151009);--border:1px solid #6b4a1e;--radius:6px;
+  --shadow:0 8px 26px rgba(0,0,0,.6);--fg:#f5c26b;--fg-dim:#c39a55;--fg-faint:#8f7143;
+  --skin-accent:#ffb638;--accent-fg:#201400;--drag-bg:rgba(255,182,56,.1);
+  --panel:rgba(255,182,56,.07);--panel-border:1px solid rgba(255,182,56,.28);
+  --btn-bg:rgba(255,182,56,.12);--btn-fg:#f5c26b;--btn-border:1px solid rgba(255,182,56,.35);
+  --art-radius:4px;--art-size:3.6em;--track:rgba(255,182,56,.22);--status-bg:rgba(21,16,9,.96)}
+.skin-clementine{--bg:linear-gradient(180deg,#fdfbf7,#e9e4da);--border:1px solid #d7cfc0;--radius:8px;
+  --shadow:0 8px 24px rgba(0,0,0,.3);--fg:#2c2a26;--fg-dim:#6b6459;--fg-faint:#8d8578;
+  --skin-accent:#e8641a;--accent-fg:#fff;--drag-bg:rgba(0,0,0,.03);--panel:rgba(0,0,0,.04);
+  --panel-border:1px solid #d7cfc0;--btn-bg:#fff;--btn-fg:#2c2a26;--btn-border:1px solid #cfc6b4;
+  --art-radius:4px;--art-size:3.6em;--track:#d7cfc0;--status-bg:rgba(250,247,241,.97)}
+.skin-zune{--bg:linear-gradient(180deg,#3a3d42,#222427);--border:1px solid #111;--radius:10px;
+  --shadow:0 8px 26px rgba(0,0,0,.6);--fg:#f2f4f7;--fg-dim:#b6bcc6;--fg-faint:#8b929d;
+  --skin-accent:#e8453c;--accent-fg:#fff;--drag-bg:rgba(255,255,255,.05);--panel:rgba(0,0,0,.2);
+  --panel-border:1px solid rgba(255,255,255,.1);--btn-bg:rgba(255,255,255,.1);--btn-fg:#f2f4f7;
+  --btn-border:1px solid rgba(255,255,255,.14);--art-radius:3px;--art-size:3.6em;
+  --track:rgba(255,255,255,.2);--status-bg:rgba(34,36,39,.96)}
+.skin-aero{--bg:linear-gradient(160deg,rgba(148,205,255,.35),rgba(28,86,150,.45));
+  --bg-color:rgba(16,48,88,.55);--border:1px solid rgba(190,225,255,.45);--radius:10px;
+  --shadow:0 12px 36px rgba(0,0,0,.5);--fg:#f2f9ff;--fg-dim:rgba(230,243,255,.75);
+  --fg-faint:rgba(230,243,255,.55);--skin-accent:#6cc7ff;--accent-fg:#06263d;
+  --drag-bg:rgba(255,255,255,.14);--panel:rgba(255,255,255,.14);
+  --panel-border:1px solid rgba(255,255,255,.28);--btn-bg:rgba(255,255,255,.2);--btn-fg:#f2f9ff;
+  --btn-border:1px solid rgba(255,255,255,.32);--art-radius:8px;--art-size:4em;
+  --track:rgba(255,255,255,.3);--status-bg:rgba(16,48,88,.96)}
+.skin-win7{--bg:linear-gradient(180deg,#f6f6f6,#dcdcdc);--border:1px solid #a6a6a6;--radius:0;
+  --shadow:0 10px 28px rgba(0,0,0,.35);--fg:#1f1f1f;--fg-dim:#4a4a4a;--fg-faint:#6d6d6d;
+  --skin-accent:#1e6fb3;--accent-fg:#fff;--drag-bg:linear-gradient(90deg,#dce8f5,#f4f8fc);
+  --panel:rgba(255,255,255,.75);--panel-border:1px solid #c8c8c8;
+  --btn-bg:linear-gradient(180deg,#fff,#e8e8e8);--btn-fg:#1f1f1f;--btn-border:1px solid #b5b5b5;
+  --art-radius:2px;--art-size:3.6em;--track:#c4c4c4;--status-bg:rgba(246,246,246,.97)}
+.skin-mpc{--bg:linear-gradient(180deg,#2f3136,#1b1c20);--border:1px solid #101114;--radius:3px;
+  --shadow:0 8px 24px rgba(0,0,0,.6);--fg:#dcdfe4;--fg-dim:#9aa0a8;--fg-faint:#71777f;
+  --skin-accent:#e87722;--accent-fg:#1a0d03;--drag-bg:#26282d;--panel:#202226;
+  --panel-border:1px solid #3a3d43;--btn-bg:#33363c;--btn-fg:#dcdfe4;--btn-border:1px solid #4a4e55;
+  --art-radius:2px;--art-size:3.4em;--track:#3d4046;--status-bg:rgba(27,28,32,.96)}
+.skin-audacious{--bg:linear-gradient(180deg,#0f2b2b,#071414);--border:1px solid #1f5f5f;--radius:5px;
+  --shadow:0 8px 24px rgba(0,0,0,.55);--fg:#b8f5ec;--fg-dim:#6fbdb4;--fg-faint:#4b8b84;
+  --skin-accent:#28c3b4;--accent-fg:#04201d;--drag-bg:rgba(40,195,180,.1);
+  --panel:rgba(40,195,180,.08);--panel-border:1px solid rgba(40,195,180,.3);
+  --btn-bg:rgba(40,195,180,.12);--btn-fg:#b8f5ec;--btn-border:1px solid rgba(40,195,180,.36);
+  --art-radius:3px;--art-size:3.6em;--track:rgba(40,195,180,.25);--status-bg:rgba(7,20,20,.96)}
+.skin-quodlibet{--bg:linear-gradient(180deg,#f6f1e6,#e6dcc8);--border:1px solid #b3a68a;--radius:6px;
+  --shadow:0 8px 22px rgba(0,0,0,.28);--fg:#2f2a20;--fg-dim:#6b6151;--fg-faint:#877c68;
+  --skin-accent:#a4551b;--accent-fg:#fff;--drag-bg:rgba(0,0,0,.04);--panel:rgba(255,255,255,.6);
+  --panel-border:1px solid #c3b79c;--btn-bg:#fdfaf3;--btn-fg:#2f2a20;--btn-border:1px solid #bdb195;
+  --art-radius:3px;--art-size:3.6em;--track:#cdc2a9;--status-bg:rgba(246,241,230,.97)}
+.skin-musicbee{--bg:linear-gradient(180deg,#202b36,#131a22);--border:1px solid #35506b;--radius:6px;
+  --shadow:0 8px 24px rgba(0,0,0,.55);--fg:#dbe7f2;--fg-dim:#93a8bd;--fg-faint:#6d8093;
+  --skin-accent:#3d9ae8;--accent-fg:#03131f;--drag-bg:rgba(61,154,232,.1);
+  --panel:rgba(61,154,232,.07);--panel-border:1px solid rgba(61,154,232,.28);
+  --btn-bg:rgba(61,154,232,.12);--btn-fg:#dbe7f2;--btn-border:1px solid rgba(61,154,232,.34);
+  --art-radius:4px;--art-size:3.8em;--track:rgba(61,154,232,.25);--status-bg:rgba(19,26,34,.96)}
+.skin-winamp3{--bg:linear-gradient(160deg,#1d2b45,#0b1220);--border:1px solid #3c5f92;--radius:8px;
+  --shadow:0 10px 30px rgba(0,0,0,.6);--fg:#e8f1ff;--fg-dim:#9fb8d8;--fg-faint:#728ba8;
+  --skin-accent:#4aa3ff;--accent-fg:#03111f;--drag-bg:rgba(74,163,255,.12);
+  --panel:rgba(255,255,255,.06);--panel-border:1px solid rgba(74,163,255,.3);
+  --btn-bg:rgba(74,163,255,.14);--btn-fg:#e8f1ff;--btn-border:1px solid rgba(74,163,255,.4);
+  --art-radius:4px;--art-size:5em;--track:rgba(74,163,255,.3);--status-bg:rgba(11,18,32,.96)}
+.skin-cyber{--bg:linear-gradient(135deg,#1a0033,#4b0079);--border:1px solid #ff2bd6;--radius:10px;
+  --shadow:0 0 26px rgba(255,43,214,.35);--fg:#fdf4ff;--fg-dim:#f0a8e8;--fg-faint:#b473ae;
+  --skin-accent:#ffe600;--accent-fg:#22002b;--drag-bg:rgba(255,43,214,.14);
+  --panel:rgba(255,43,214,.1);--panel-border:1px solid rgba(255,43,214,.38);
+  --btn-bg:rgba(255,230,0,.12);--btn-fg:#ffe600;--btn-border:1px solid rgba(255,230,0,.4);
+  --art-radius:6px;--art-size:4em;--track:rgba(255,43,214,.3);--status-bg:rgba(26,0,51,.96)}
+.skin-vapor{--bg:linear-gradient(120deg,#ff9ad5,#8ad7ff);--bg-color:#6a4bb0;--border:2px solid #fff2a8;
+  --radius:14px;--shadow:0 10px 30px rgba(90,30,140,.55);--fg:#3a1060;--fg-dim:rgba(58,16,96,.78);
+  --fg-faint:rgba(58,16,96,.6);--skin-accent:#ff5fa2;--accent-fg:#fff;--drag-bg:rgba(255,255,255,.3);
+  --panel:rgba(255,255,255,.35);--panel-border:1px solid rgba(255,255,255,.6);
+  --btn-bg:rgba(255,255,255,.55);--btn-fg:#3a1060;--btn-border:1px solid rgba(255,255,255,.75);
+  --art-radius:10px;--art-size:4em;--track:rgba(255,255,255,.6);--status-bg:rgba(106,75,176,.96)}
+.skin-vinyl{--bg:linear-gradient(180deg,#191512,#0c0a08);--border:1px solid #3b2f24;--radius:12px;
+  --shadow:0 10px 30px rgba(0,0,0,.65);--fg:#f3e7d8;--fg-dim:#bfa88f;--fg-faint:#8c7a67;
+  --skin-accent:#d9a441;--accent-fg:#1b1206;--drag-bg:rgba(217,164,65,.08);
+  --panel:rgba(217,164,65,.06);--panel-border:1px solid rgba(217,164,65,.25);
+  --btn-bg:rgba(217,164,65,.1);--btn-fg:#f3e7d8;--btn-border:1px solid rgba(217,164,65,.3);
+  --art-radius:50%;--art-size:4.4em;--track:rgba(217,164,65,.22);--status-bg:rgba(12,10,8,.96)}
+.skin-cassette{--bg:linear-gradient(180deg,#e6dcc8,#bfae92);--border:2px solid #6d5c43;--radius:8px;
+  --shadow:0 10px 26px rgba(60,40,20,.4);--fg:#3b2f1e;--fg-dim:#6b5a40;--fg-faint:#8a7757;
+  --skin-accent:#c1440e;--accent-fg:#fff;--drag-bg:rgba(0,0,0,.07);--panel:rgba(255,255,255,.4);
+  --panel-border:1px solid rgba(90,70,45,.5);--btn-bg:#d9cdb4;--btn-fg:#3b2f1e;
+  --btn-border:1px solid #8a7757;--art-radius:3px;--art-size:3.6em;--track:rgba(90,70,45,.35);
+  --status-bg:rgba(230,220,200,.97)}
+.skin-hud{--bg:linear-gradient(180deg,rgba(8,12,10,.95),rgba(4,8,6,.97));
+  --border:1px solid rgba(120,255,170,.35);--radius:4px;--shadow:0 0 22px rgba(0,255,140,.18);
+  --fg:#d7ffe9;--fg-dim:#7fe3ab;--fg-faint:#4f9a70;--skin-accent:#00ff9c;--accent-fg:#00210f;
+  --drag-bg:rgba(0,255,156,.08);--panel:rgba(0,255,156,.06);
+  --panel-border:1px solid rgba(0,255,156,.3);--btn-bg:rgba(0,255,156,.1);--btn-fg:#d7ffe9;
+  --btn-border:1px solid rgba(0,255,156,.35);--art-radius:2px;--art-size:3.4em;
+  --track:rgba(0,255,156,.25);--status-bg:rgba(4,8,6,.96)}
+.skin-hud #title{text-shadow:0 0 8px rgba(0,255,156,.35)}
+.skin-hud #times{letter-spacing:.08em}
+.skin-crt{--bg:linear-gradient(180deg,#04120a,#010704);--border:1px solid #1f7a4a;--radius:6px;
+  --shadow:0 0 18px rgba(60,255,150,.22);--fg:#8cffb5;--fg-dim:#4fbd7d;--fg-faint:#358a5a;
+  --skin-accent:#39ff88;--accent-fg:#001a0b;--drag-bg:rgba(57,255,136,.07);
+  --panel:rgba(57,255,136,.05);--panel-border:1px solid rgba(57,255,136,.28);
+  --btn-bg:rgba(57,255,136,.1);--btn-fg:#8cffb5;--btn-border:1px solid rgba(57,255,136,.32);
+  --art-radius:2px;--art-size:3.2em;--track:rgba(57,255,136,.22);--status-bg:rgba(1,7,4,.96)}
+.skin-crt #body{position:relative;overflow:hidden}
+.skin-crt #body::after{content:'';position:absolute;inset:0;pointer-events:none;
+  background:repeating-linear-gradient(0deg,rgba(0,0,0,.25) 0 1px,transparent 1px 3px)}
+.skin-crt #title{text-shadow:0 0 6px rgba(57,255,136,.55)}
+.skin-matrix{--bg:linear-gradient(180deg,#000b05,#001806);--border:1px solid #1d7a3c;--radius:0;
+  --shadow:0 0 20px rgba(0,255,80,.2);--fg:#b6ffb0;--fg-dim:#5fbf63;--fg-faint:#3d8a44;
+  --skin-accent:#00ff41;--accent-fg:#001a06;--drag-bg:rgba(0,255,65,.08);
+  --panel:rgba(0,255,65,.05);--panel-border:1px solid rgba(0,255,65,.25);
+  --btn-bg:rgba(0,255,65,.1);--btn-fg:#b6ffb0;--btn-border:1px solid rgba(0,255,65,.3);
+  --art-radius:0;--art-size:3.2em;--track:rgba(0,255,65,.2);--status-bg:rgba(0,11,5,.96)}
+.skin-matrix #title{font-family:var(--font-stack,monospace);text-shadow:0 0 7px rgba(0,255,65,.55)}
 </style>
 </head>
 <body>
 <div id="root">
   <div id="drag">
-    <div class="ttl">WICKED PLAYER</div>
+    <div class="ttl">WICKED PLAYER<span id="premBadge" class="prem" hidden>&#9733;</span></div>
     <button id="btnPass" aria-label="Click-through mode" title="Click-through — the game keeps the mouse (Ctrl+Alt+P)">&#9003;</button>
     <button id="btnHide" aria-label="Hide overlay" title="Hide (Ctrl+Alt+O to reopen)">&#x2014;</button>
     <button id="btnClose" aria-label="Close overlay" title="Close">&#x2715;</button>
@@ -121,65 +353,194 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
       <input id="vol" type="range" min="0" max="100" value="80" aria-label="Volume" title="Volume">
     </div>
   </div>
+  <div id="opts" hidden>
+    <label class="fld">Accent <input id="optAccent" type="color" value="#a855f7" aria-label="Accent colour"></label>
+    <label class="fld">Font
+      <select id="optFont" aria-label="Overlay font">
+        <option value="sans">Sans</option>
+        <option value="mono">Monospace</option>
+        <option value="rounded">Rounded</option>
+        <option value="classic">Classic</option>
+      </select>
+    </label>
+    <label class="fld">Opacity <input id="optOpacity" type="range" min="35" max="100" value="100" aria-label="Overlay opacity"></label>
+    <label class="fld">Size <input id="optScale" type="range" min="80" max="140" value="100" aria-label="Overlay size"></label>
+    <label class="fld"><input id="optArt" type="checkbox" checked> Art</label>
+    <label class="fld"><input id="optCompact" type="checkbox"> Compact</label>
+    <label class="fld">Background
+      <span class="filebtn">Choose picture</span>
+      <input id="optBg" type="file" accept="image/*" aria-label="Custom background image">
+    </label>
+    <span class="bgname" id="bgName">No picture</span>
+    <button id="btnBgClear" type="button">Clear</button>
+    <button id="btnOptsClose" type="button">Done</button>
+    <div class="note" id="lockNote"></div>
+  </div>
   <div id="foot">
-    <select id="skinSel" aria-label="Overlay skin">
-      <option value="small">Small</option>
-      <option value="winamp">Winamp</option>
-      <option value="xbox">Xbox 360</option>
-      <option value="wmp">WMP 10</option>
-      <option value="ipod">iPod</option>
-      <option value="alien">Alien</option>
-      <option value="minimal">Minimal</option>
-    </select>
+    <select id="skinSel" aria-label="Overlay skin"></select>
+    <button id="btnOpts" aria-label="Overlay options" title="Overlay options">&#9881;</button>
+    <button id="btnPremium" class="lock" type="button" hidden>&#128274; Premium skins</button>
     <div class="sp"></div>
     <div class="hint">Space play &middot; Shift+&larr;&rarr; skip &middot; &uarr;&darr; vol &middot; L like &middot; Esc hide</div>
   </div>
   <div id="status"><div class="big" id="stBig">Connecting...</div><div class="small" id="stSmall">open the main app if this stays</div></div>
 </div>
+<script src="overlay-state.js"></script>
 <script>
 (function() {
-  var wu = window.wickedUpdates;
+  const wu = window.wickedUpdates;
   if (!wu) return;
 
-  var S = {
-    settings: { skin: 'small', compact: false, volume: 0.8 },
+  const REG = window.WPOverlay || null;
+  const FALLBACK_SKINS = [
+    { id: 'small', label: 'Small', group: 'Free', premium: false },
+    { id: 'minimal', label: 'Minimal', group: 'Free', premium: false },
+    { id: 'winamp', label: 'Winamp Classic', group: 'Free', premium: false },
+    { id: 'xbox', label: 'Xbox 360', group: 'Free', premium: false },
+    { id: 'wmp', label: 'WMP 10', group: 'Free', premium: false },
+    { id: 'ipod', label: 'iPod Classic', group: 'Free', premium: false },
+    { id: 'alien', label: 'Alien', group: 'Free', premium: false },
+  ];
+  const FALLBACK_FONTS = [
+    { id: 'sans', label: 'Sans', stack: "'Outfit','Segoe UI',system-ui,sans-serif" },
+    { id: 'mono', label: 'Monospace', stack: "'Cascadia Mono','Consolas','Courier New',monospace" },
+    { id: 'rounded', label: 'Rounded', stack: "'Nunito','Segoe UI Variable Display','Segoe UI',sans-serif" },
+    { id: 'classic', label: 'Classic', stack: "Tahoma,Verdana,'Segoe UI',sans-serif" },
+  ];
+
+  const S = {
+    settings: {
+      skin: 'small', compact: false, volume: 0.8, accent: '', font: 'sans',
+      opacity: 1, scale: 1, showArt: true, customBg: '',
+    },
+    skins: (REG && REG.OVERLAY_SKIN_DEFS) ? REG.OVERLAY_SKIN_DEFS.slice() : FALLBACK_SKINS.slice(),
+    fonts: (REG && REG.OVERLAY_FONTS) ? REG.OVERLAY_FONTS.slice() : FALLBACK_FONTS.slice(),
+    premium: false,
+    premiumKnown: false,
     state: { ok: false, playing: false, title: '', artist: '', art: null, pos: 0, dur: 0, hasTrack: false },
-    connected: false, lastStateAt: 0, el: {}
+    connected: false,
+    lastStateAt: 0,
   };
 
-  function $(id) { return document.getElementById(id); }
-  var root = document.getElementById('root');
-  var E = { art:$('art'),title:$('title'),artist:$('artist'),pos:$('posEl'),dur:$('durEl'),
-    seek:$('seek'),seekFill:$('seekFill'),play:$('btnPlay'),prev:$('btnPrev'),next:$('btnNext'),
-    like:$('btnLike'),vol:$('vol'),skin:$('skinSel'),status:$('status'),stBig:$('stBig'),stSmall:$('stSmall') };
+  const $ = (id) => document.getElementById(id);
+  const root = $('root');
+  const E = {
+    art: $('art'), title: $('title'), artist: $('artist'), pos: $('posEl'), dur: $('durEl'),
+    seek: $('seek'), seekFill: $('seekFill'), play: $('btnPlay'), prev: $('btnPrev'), next: $('btnNext'),
+    like: $('btnLike'), vol: $('vol'), skin: $('skinSel'), status: $('status'), stBig: $('stBig'),
+    stSmall: $('stSmall'), opts: $('opts'), accent: $('optAccent'), font: $('optFont'),
+    opacity: $('optOpacity'), scale: $('optScale'), artBox: $('optArt'), compactBox: $('optCompact'),
+    bg: $('optBg'), lockNote: $('lockNote'), premBadge: $('premBadge'), btnPremium: $('btnPremium'),
+    bgName: $('bgName'),
+  };
 
-  var SKINS = ['small','winamp','xbox','wmp','ipod','alien','minimal'];
+  function fontStack(id) {
+    for (const f of S.fonts) if (f.id === id) return f.stack;
+    return FALLBACK_FONTS[0].stack;
+  }
+  function skinById(id) {
+    for (const s of S.skins) if (s.id === id) return s;
+    return null;
+  }
+  function isPremiumSkin(id) {
+    const s = skinById(id);
+    return !!(s && s.premium);
+  }
 
+  /* The skin rules are written as ".skin-x #root", so the skin class has to
+     live on an ancestor of #root — not on #root itself. */
   function applySkin(name) {
     if (!root) return;
-    /* The skin rules are written as ".skin-x #root", so the skin class has to
-       live on an ancestor of #root — not on #root itself. */
-    var skin = 'skin-' + (name || 'small');
+    const skin = 'skin-' + (name || 'small');
     if (document.body.dataset.wpSkin === skin) return;
     document.body.dataset.wpSkin = skin;
-    SKINS.forEach(function (s) { document.body.classList.remove('skin-' + s); });
+    for (const cls of Array.from(document.body.classList)) {
+      if (cls.indexOf('skin-') === 0) document.body.classList.remove(cls);
+    }
     document.body.classList.add(skin);
-    root.className = S.settings.compact ? 'compact' : '';
   }
+
   function applyCompact(c) {
     if (!root) return;
     root.classList.toggle('compact', !!c);
-    root.className = S.settings.compact ? 'compact' : '';
+  }
+
+  function applyPassthrough(on) {
+    if (!root) return;
+    root.classList.toggle('passthrough', !!on);
+  }
+
+  function applyOptions() {
+    const st = S.settings;
+    const body = document.body;
+    if (st.accent) body.style.setProperty('--accent-user', st.accent);
+    else body.style.removeProperty('--accent-user');
+    body.style.setProperty('--font-stack', fontStack(st.font));
+    body.style.setProperty('--opacity', String(st.opacity));
+    body.style.setProperty('--scale', String(st.scale));
+    if (st.customBg) {
+      body.style.setProperty('--user-bg', 'url("' + st.customBg + '")');
+      if (E.bgName) E.bgName.textContent = 'Picture set';
+    } else {
+      body.style.removeProperty('--user-bg');
+      if (E.bgName) E.bgName.textContent = 'No picture';
+    }
+    if (root) root.classList.toggle('no-art', !st.showArt);
+  }
+
+  function buildSkinSelect() {
+    const sel = E.skin;
+    if (!sel) return;
+    const current = S.settings.skin;
+    sel.textContent = '';
+    const groups = [];
+    for (const s of S.skins) {
+      let g = groups.find((x) => x.label === (s.group || 'Skins'));
+      if (!g) { g = { label: s.group || 'Skins', items: [] }; groups.push(g); }
+      g.items.push(s);
+    }
+    for (const g of groups) {
+      const og = document.createElement('optgroup');
+      og.label = g.label;
+      for (const s of g.items) {
+        const o = document.createElement('option');
+        o.value = s.id;
+        const locked = !!s.premium && S.premiumKnown && !S.premium;
+        o.textContent = s.label + (locked ? '  \u{1F512}' : (s.premium ? '  \u2605' : ''));
+        o.disabled = locked;
+        if (locked) o.title = 'Premium skin — unlock it in the app';
+        og.appendChild(o);
+      }
+      sel.appendChild(og);
+    }
+    sel.value = current;
+    if (sel.value !== current) {
+      const o = document.createElement('option');
+      o.value = current;
+      o.textContent = current;
+      sel.appendChild(o);
+      sel.value = current;
+    }
+    const hasPremium = S.skins.some((s) => s.premium);
+    if (E.btnPremium) E.btnPremium.hidden = !(hasPremium && S.premiumKnown && !S.premium);
+    if (E.premBadge) E.premBadge.hidden = !S.premium;
+    if (E.lockNote) {
+      E.lockNote.innerHTML = hasPremium
+        ? (S.premium
+          ? 'Premium is active — every skin is unlocked.'
+          : '<b>Premium skins</b> (foobar2000, Vinyl, Gaming HUD and more) are locked. Unlock them in the app.')
+        : '';
+    }
   }
 
   function fmt(sec) {
-    var n = Math.max(0, Math.floor(Number(sec) || 0));
-    var m = Math.floor(n / 60), s = n % 60;
+    const n = Math.max(0, Math.floor(Number(sec) || 0));
+    const m = Math.floor(n / 60), s = n % 60;
     return m + ':' + String(s).padStart(2, '0');
   }
 
   function render() {
-    var st = S.state;
+    const st = S.state;
     if (!st || !st.ok) return;
     E.status.style.display = 'none';
     if (st.hasTrack) {
@@ -192,11 +553,26 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
         E.art.dataset.art = st.art || '';
         E.art.style.backgroundImage = st.art ? "url('" + st.art + "')" : 'none';
       }
-      var pct = st.dur ? Math.min(100, (st.pos / st.dur) * 100) : 0;
+      const pct = st.dur ? Math.min(100, (st.pos / st.dur) * 100) : 0;
       E.seekFill.style.width = pct + '%';
       E.seek.setAttribute('aria-valuenow', String(Math.round(pct)));
       E.pos.textContent = fmt(st.pos);
       E.dur.textContent = fmt(st.dur);
+    } else {
+      /* The track ended: the panel must not keep showing the old song. */
+      E.title.textContent = 'Nothing playing';
+      E.artist.textContent = '';
+      E.pos.textContent = '0:00';
+      E.dur.textContent = '0:00';
+      E.seekFill.style.width = '0%';
+      E.seek.setAttribute('aria-valuenow', '0');
+      E.play.disabled = true; E.next.disabled = true; E.prev.disabled = true; E.seek.disabled = true;
+      E.play.innerHTML = '&#9654;';
+      E.play.setAttribute('aria-label', 'Play');
+      if (E.art.dataset.art !== '') {
+        E.art.dataset.art = '';
+        E.art.style.backgroundImage = 'none';
+      }
     }
   }
 
@@ -206,77 +582,152 @@ html,body{background:transparent;overflow:hidden;height:100%;font-family:'Outfit
     E.stSmall.textContent = small;
   }
 
-  /* IPC */
-  wu.onOverlayState(function (raw) {
+  /* ---------- IPC ---------- */
+  wu.onOverlayState(function(raw) {
     if (!raw || typeof raw !== 'object') return;
     S.connected = true; S.lastStateAt = Date.now(); S.state = raw; render();
   });
-  wu.onOverlaySettings(function (d) {
+
+  wu.onOverlaySettings(function(d) {
     if (!d) return;
-    if (d.skin) { S.settings.skin = d.skin; E.skin.value = d.skin; applySkin(d.skin); }
-    if (typeof d.compact === 'boolean') { S.settings.compact = d.compact; applyCompact(d.compact); }
-    if (typeof d.volume === 'number') { S.settings.volume = d.volume; E.vol.value = String(Math.round(d.volume * 100)); }
+    if (Array.isArray(d.skins) && d.skins.length) S.skins = d.skins.slice();
+    if (Array.isArray(d.fonts) && d.fonts.length) S.fonts = d.fonts.slice();
+    if (typeof d.premium === 'boolean') S.premium = !!d.premium;
+    if (typeof d.premiumKnown === 'boolean') S.premiumKnown = !!d.premiumKnown;
+    if (d.skin) S.settings.skin = d.skin;
+    if (typeof d.compact === 'boolean') S.settings.compact = d.compact;
+    if (typeof d.volume === 'number') S.settings.volume = d.volume;
+    if (typeof d.accent === 'string') S.settings.accent = d.accent;
+    if (typeof d.font === 'string') S.settings.font = d.font;
+    if (typeof d.opacity === 'number') S.settings.opacity = d.opacity;
+    if (typeof d.scale === 'number') S.settings.scale = d.scale;
+    if (typeof d.showArt === 'boolean') S.settings.showArt = d.showArt;
+    if (typeof d.customBg === 'string') S.settings.customBg = d.customBg;
     if (typeof d.clickThrough === 'boolean') {
       S.settings.clickThrough = d.clickThrough;
-      if (root) root.classList.toggle('passthrough', d.clickThrough);
+      applyPassthrough(d.clickThrough);
       $('btnPass').title = d.clickThrough
         ? 'Click-through is on — press Ctrl+Alt+P to take the mouse back'
         : 'Click-through — the game keeps the mouse (Ctrl+Alt+P)';
     }
+    applySkin(S.settings.skin);
+    applyCompact(S.settings.compact);
+    applyOptions();
+    buildSkinSelect();
+    if (E.skin) E.skin.value = S.settings.skin;
+    if (E.vol) E.vol.value = String(Math.round(S.settings.volume * 100));
+    if (E.accent) E.accent.value = S.settings.accent || '#a855f7';
+    if (E.font) E.font.value = S.settings.font;
+    if (E.opacity) E.opacity.value = String(Math.round(S.settings.opacity * 100));
+    if (E.scale) E.scale.value = String(Math.round(S.settings.scale * 100));
+    if (E.artBox) E.artBox.checked = !!S.settings.showArt;
+    if (E.compactBox) E.compactBox.checked = !!S.settings.compact;
   });
 
-  /* controls */
-  E.play.onclick = function () { if (!E.play.disabled) wu.overlayCmd({ type: 'toggle' }); };
-  E.next.onclick = function () { if (!E.next.disabled) wu.overlayCmd({ type: 'next' }); };
-  E.prev.onclick = function () { if (!E.prev.disabled) wu.overlayCmd({ type: 'prev' }); };
-  E.like.onclick = function () {
-    var liked = E.like.classList.contains('liked');
+  /* ---------- controls ---------- */
+  E.play.onclick = function() { if (!E.play.disabled) wu.overlayCmd({ type: 'toggle' }); };
+  E.next.onclick = function() { if (!E.next.disabled) wu.overlayCmd({ type: 'next' }); };
+  E.prev.onclick = function() { if (!E.prev.disabled) wu.overlayCmd({ type: 'prev' }); };
+  E.like.onclick = function() {
+    const liked = E.like.classList.contains('liked');
     if (liked) { E.like.classList.remove('liked'); E.like.innerHTML = '&#9825;'; }
     else { E.like.classList.add('liked'); E.like.innerHTML = '&#9829;'; }
     wu.overlayCmd({ type: 'like' });
   };
-  E.seek.onclick = function (e) {
+  E.seek.onclick = function(e) {
     if (E.seek.disabled) return;
-    var r = E.seek.getBoundingClientRect();
+    const r = E.seek.getBoundingClientRect();
     wu.overlayCmd({ type: 'seek', value: ((e.clientX - r.left) / r.width) * (S.state.dur || 0) });
   };
-  E.vol.onchange = function () { wu.overlayCmd({ type: 'volume', value: parseInt(E.vol.value, 10) / 100 }); };
-  E.skin.onchange = function () {
-    S.settings.skin = E.skin.value; applySkin(E.skin.value);
-    try { localStorage.setItem('wp-overlay-skin', E.skin.value); } catch {}
+  E.vol.onchange = function() { wu.overlayCmd({ type: 'volume', value: parseInt(E.vol.value, 10) / 100 }); };
+
+  E.skin.onchange = function() {
+    S.settings.skin = E.skin.value;
+    applySkin(E.skin.value);
+    try { localStorage.setItem('wp-overlay-skin', E.skin.value); } catch (e) {}
     wu.overlayCmd({ type: 'ui', skin: E.skin.value });
   };
-  $('btnHide').onclick = function () { wu.winctl('overlay'); };
-  $('btnClose').onclick = function () { wu.winctl('overlay'); };
-  $('btnPass').onclick = function () { wu.overlayCmd({ type: 'click-through' }); };
 
-  E.seek.addEventListener('keydown', function (e) {
+  function sendUi(patch) {
+    const payload = { type: 'ui' };
+    for (const k in patch) payload[k] = patch[k];
+    wu.overlayCmd(payload);
+  }
+
+  $('btnOpts').onclick = function() {
+    E.opts.hidden = !E.opts.hidden;
+    $('btnOpts').setAttribute('aria-expanded', E.opts.hidden ? 'false' : 'true');
+  };
+  $('btnOptsClose').onclick = function() {
+    E.opts.hidden = true;
+    $('btnOpts').setAttribute('aria-expanded', 'false');
+  };
+  if (E.btnPremium) E.btnPremium.onclick = function() { E.opts.hidden = false; };
+
+  /* The colour picker fires "input" while it is open: preview locally and
+     only persist once the picker is closed. */
+  E.accent.oninput = function() { document.body.style.setProperty('--accent-user', E.accent.value); };
+  E.accent.onchange = function() { sendUi({ accent: E.accent.value }); };
+  E.font.onchange = function() { sendUi({ font: E.font.value }); };
+  E.opacity.onchange = function() { sendUi({ opacity: parseInt(E.opacity.value, 10) / 100 }); };
+  E.scale.onchange = function() { sendUi({ scale: parseInt(E.scale.value, 10) / 100 }); };
+  E.artBox.onchange = function() { sendUi({ showArt: E.artBox.checked }); };
+  E.compactBox.onchange = function() { sendUi({ compact: E.compactBox.checked }); };
+  $('btnBgClear').onclick = function() { sendUi({ customBg: '' }); };
+
+  E.bg.onchange = function() {
+    const f = E.bg.files && E.bg.files[0];
+    if (!f) return;
+    E.bg.value = '';
+    /* The bytes travel to the main process, which writes them next to the
+       app settings so the picture survives a restart. */
+    if (f.arrayBuffer) {
+      f.arrayBuffer().then(function(buf) {
+        sendUi({ customBgBytes: buf, customBgType: f.type || 'image/png' });
+      }).catch(function() {});
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = function() { sendUi({ customBgData: String(reader.result || '') }); };
+    reader.onerror = function() {};
+    try { reader.readAsDataURL(f); } catch (e) {}
+  };
+
+  $('btnHide').onclick = function() { wu.winctl('overlay'); };
+  $('btnClose').onclick = function() { wu.winctl('overlay'); };
+  $('btnPass').onclick = function() { wu.overlayCmd({ type: 'click-through' }); };
+
+  E.seek.addEventListener('keydown', function(e) {
     if (E.seek.disabled) return;
     if (e.key === 'ArrowRight') { e.preventDefault(); wu.overlayCmd({ type: 'seek', value: Math.min(S.state.dur || 0, (S.state.pos || 0) + 5) }); }
     if (e.key === 'ArrowLeft') { e.preventDefault(); wu.overlayCmd({ type: 'seek', value: Math.max(0, (S.state.pos || 0) - 5) }); }
   });
 
-  window.addEventListener('keydown', function (e) {
+  window.addEventListener('keydown', function(e) {
     if (e.target && /INPUT|SELECT|TEXTAREA/.test(e.target.tagName)) return;
     if (e.code === 'Space') { e.preventDefault(); if (!E.play.disabled) wu.overlayCmd({ type: 'toggle' }); }
     else if (e.code === 'ArrowRight' && e.shiftKey) { wu.overlayCmd({ type: 'next' }); }
     else if (e.code === 'ArrowLeft' && e.shiftKey) { wu.overlayCmd({ type: 'prev' }); }
-    else if (e.code === 'ArrowUp') { e.preventDefault(); var v = Math.min(100, parseInt(E.vol.value, 10) + 5); E.vol.value = String(v); E.vol.onchange(); }
-    else if (e.code === 'ArrowDown') { e.preventDefault(); var v = Math.max(0, parseInt(E.vol.value, 10) - 5); E.vol.value = String(v); E.vol.onchange(); }
+    else if (e.code === 'ArrowUp') { e.preventDefault(); const v = Math.min(100, parseInt(E.vol.value, 10) + 5); E.vol.value = String(v); E.vol.onchange(); }
+    else if (e.code === 'ArrowDown') { e.preventDefault(); const v = Math.max(0, parseInt(E.vol.value, 10) - 5); E.vol.value = String(v); E.vol.onchange(); }
     else if (e.key === 'l' || e.key === 'L') { E.like.onclick(); }
     else if (e.key === 'Escape') { wu.winctl('overlay'); }
   });
 
-  /* skin from storage */
+  /* skin from storage (the main process is the authority, this is a fallback) */
   try {
-    var saved = localStorage.getItem('wp-overlay-skin');
-    if (saved) { S.settings.skin = saved; E.skin.value = saved; }
-  } catch {}
+    const saved = localStorage.getItem('wp-overlay-skin');
+    if (saved) { S.settings.skin = saved; }
+  } catch (e) {}
+
   applySkin(S.settings.skin);
   applyCompact(S.settings.compact);
+  applyOptions();
+  buildSkinSelect();
 
-  /* disconnected check */
-  setInterval(function () {
+  /* disconnected check — the only timer on the page. No animation loop, no
+     per-frame work: the overlay has to cost nothing while a game runs. */
+  setInterval(function() {
     if (!S.connected) { setStatus('Not connected', 'open the main app first'); return; }
     if (Date.now() - S.lastStateAt > 8000) {
       S.connected = false;

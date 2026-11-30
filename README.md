@@ -4,9 +4,9 @@ Ad-free music player with effects, lyrics, overlays, community profiles and Disc
 
 ## Download / Update
 
-**Latest release (v3.5.17):** https://github.com/Tone730/wicked-player/releases/latest
+**Latest release (v3.5.18):** https://github.com/Tone730/wicked-player/releases/latest
 
-Direct installer: https://github.com/Tone730/wicked-player/releases/latest/download/Wicked-Player-Setup-3.5.17.exe
+Direct installer: https://github.com/Tone730/wicked-player/releases/latest/download/Wicked-Player-Setup-3.5.18.exe
 
 Install once and the app auto-updates from GitHub (`latest.yml`). Existing installs from 3.5.0 onward pick up new releases automatically.
 
@@ -23,6 +23,18 @@ Install once and the app auto-updates from GitHub (`latest.yml`). Existing insta
 ### Discord presence settings
 
 ![Wicked Player Discord presence settings](docs/screenshots/04-presence.png)
+
+## What's in v3.5.18
+
+- **30 overlay skins** — the overlay ships with a full skin library: Winamp Classic, Xbox 360, WMP 10, iPod Classic, Alien, Glass, Neon, Classic 95, Carbon, Ultra Bar, foobar2000, Amarok, Clementine, Zune, Aero Glass, Windows 7, Media Player Classic, Audacious, Quod Libet, MusicBee, Winamp Modern, Cyberpunk, Vaporwave, Vinyl, Cassette, Gaming HUD, CRT Terminal and Matrix.
+- **The stock overlay stays** — `small` is still there, still the same size, and every one of the seven original skins stays free for every account.
+- **Premium skins** — the 18 premium skins unlock with a Premium account. The server stays the authority: a lifetime grant never gets downgraded, a gifted 7 or 30 day subscription only unlocks them while it runs, and a network hiccup never locks a paying account out.
+- **A lock you cannot talk your way past** — the skin list marks the locked skins with a padlock, and the main process refuses a locked skin even if the overlay page asks for one.
+- **Theme options** — the gear button opens a drawer with an accent colour, a font preset, opacity, size, album art on/off, compact mode and a custom background picture. Everything is remembered between launches.
+- **Your own background picture** — pick any picture on the machine and it is copied into the app's own folder, so it keeps working after the original file is moved.
+- **A lighter overlay** — the skin rules are plain CSS with no images, no webfonts and no animation loop. The overlay only redraws when something visible changes, so it costs nothing over a game.
+- **A real skin registry** — the app and the overlay page read the same skin list from one file, so a skin can never be offered in the list and refused in the app.
+- **See the library** — [docs/overlay-skins.md](docs/overlay-skins.md) lists every skin and where the original classic skins come from.
 
 ## What's in v3.5.17
 
@@ -72,6 +84,7 @@ Install once and the app auto-updates from GitHub (`latest.yml`). Existing insta
 - `wicked-frontend/dist/` — authoritative compiled web UI and playback-policy assets shipped in the installer (including asset bundle `index-2kADS7Vh-p4.js`).
 - `wicked-backend/` — source for the hosted server deployed at `wickedplayer.dev`.
 - `docs/screenshots/` — real screenshots used on this page.
+- `docs/overlay-skins.md` — the overlay skin library, the theme options and where the classic skins come from.
 
 ## Building the desktop app
 

@@ -13,6 +13,7 @@ const { spawn } = require('child_process');
 const path = require('path');
 const http = require('http');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { globalShortcut } = require('electron');
 
 const HOSTED_HOME = 'https://wickedplayer.dev';
@@ -328,7 +329,13 @@ function createWindow() {
     return { action: 'deny' };
   });
 
-  win.webContents.on('did-finish-load', () => { uiLoaded = true; });
+  win.webContents.on('did-finish-load', () => {
+    uiLoaded = true;
+    /* The page has just logged in (or out), so the premium status is
+       refreshed before the overlay asks for it. */
+    refreshOverlayEntitlement().catch(() => {});
+    scheduleEntitlementSettle();
+  });
   win.on('closed', () => { win = null; });
 
   const loadHome = (homeUrl) => {
@@ -354,6 +361,131 @@ const overlayState = require('./overlay-state.js');
 let overlaySettings = overlayState.mergeOverlaySettings(null);
 let overlayClickThrough = false;
 
+/* ---------- premium entitlement (the server is the authority) ----------
+   The premium skins are unlocked by the account, not by the desktop app.
+   Only the main window holds the session cookie, so the status is asked
+   there (GET /api/premium/status) and the answer is cached on disk.
+
+   Rules that must not change:
+   - a lifetime grant keeps working (the server reports premiumUntil = null);
+   - a gifted 7/30 day subscription only unlocks the skins while it runs;
+   - a failed check keeps the previous answer instead of locking the skins. */
+let overlayEntitlement = {
+  premium: false,
+  known: false,      /* false = the server has not answered yet */
+  until: 0,          /* ms timestamp of a timed gift, 0 = permanent/unknown */
+  permanent: false,
+  checkedAt: 0,
+};
+
+function entitlementFile() {
+  try { return path.join(app.getPath('userData'), 'overlay-entitlement.json'); }
+  catch { return path.join(app.getPath('userData'), 'overlay-entitlement.json'); }
+}
+
+function loadOverlayEntitlement() {
+  try {
+    const raw = JSON.parse(fs.readFileSync(entitlementFile(), 'utf8'));
+    if (!raw || typeof raw !== 'object') return;
+    const until = Number(raw.until) || 0;
+    const permanent = !!raw.permanent;
+    /* A timed gift that already expired never unlocks the skins. */
+    const expired = !permanent && until > 0 && until <= Date.now();
+    overlayEntitlement = {
+      premium: !expired && !!raw.premium,
+      known: true,
+      until: expired ? 0 : until,
+      permanent: !expired && permanent,
+      checkedAt: Number(raw.checkedAt) || 0,
+    };
+  } catch {}
+}
+
+function saveOverlayEntitlement() {
+  try {
+    fs.writeFileSync(entitlementFile(), JSON.stringify({
+      premium: !!overlayEntitlement.premium,
+      until: Number(overlayEntitlement.until) || 0,
+      permanent: !!overlayEntitlement.permanent,
+      checkedAt: Number(overlayEntitlement.checkedAt) || 0,
+    }, null, 2));
+  } catch {}
+}
+
+/* Runs inside the main window, where the session cookie lives.
+   401 means "not logged in", which is a known non-premium answer.
+   Anything else falls back to what the page already knows, and an
+   unusable fallback reports "unknown" so the last answer is kept. */
+const ENTITLEMENT_SCRIPT = `(async () => {
+  const fallback = () => {
+    try {
+      const u = window.__WP_USER;
+      if (u && typeof u.premium === 'boolean') {
+        return { known: true, premium: !!u.premium, until: 0, permanent: false };
+      }
+    } catch (e) {}
+    return { known: false };
+  };
+  try {
+    const r = await fetch('/api/premium/status', { credentials: 'include' });
+    if (r.status === 401) return { known: true, premium: false, until: 0, permanent: false };
+    if (!r.ok) return fallback();
+    const j = await r.json();
+    if (!j || typeof j.premium !== 'boolean') return fallback();
+    const until = Number(j.premiumUntil) || 0;
+    const permanent = !!j.premium && !until;
+    return { known: true, premium: !!j.premium, until: permanent ? 0 : until, permanent: permanent };
+  } catch (e) {
+    return fallback();
+  }
+})()`;
+
+/* Only a known answer is applied. An unknown answer keeps the previous
+   state so a flaky network never locks a paying account out. */
+function applyOverlayEntitlement(next) {
+  if (!next || next.known !== true) return false;
+  const until = Number(next.until) || 0;
+  const permanent = !!next.permanent;
+  const expired = !permanent && until > 0 && until <= Date.now();
+  overlayEntitlement = {
+    premium: !expired && !!next.premium,
+    known: true,
+    until: expired ? 0 : until,
+    permanent: !expired && permanent,
+    checkedAt: Date.now(),
+  };
+  saveOverlayEntitlement();
+  /* A premium skin only survives while the account really has premium. */
+  const before = overlaySettings.skin;
+  overlaySettings = overlayState.mergeOverlaySettings(overlaySettings, {
+    premium: overlayEntitlement.premium,
+  });
+  if (overlaySettings.skin !== before) saveOverlaySettings();
+  sendOverlaySettings();
+  return true;
+}
+
+async function refreshOverlayEntitlement() {
+  if (!win || win.isDestroyed()) return false;
+  try {
+    const r = await win.webContents.executeJavaScript(ENTITLEMENT_SCRIPT, true);
+    if (!r || r.known !== true) return false;
+    return applyOverlayEntitlement(r);
+  } catch {
+    return false;
+  }
+}
+
+/* The login happens inside the page, so the very first check can run before
+   the session cookie exists. A short ladder of retries settles the answer
+   within seconds instead of leaving the skins locked until the next timer. */
+const ENTITLEMENT_SETTLE_DELAYS = [4000, 12000, 30000];
+function scheduleEntitlementSettle() {
+  for (const delay of ENTITLEMENT_SETTLE_DELAYS) {
+    setTimeout(() => { refreshOverlayEntitlement().catch(() => {}); }, delay);
+  }
+}
+
 function overlaySettingsFile() {
   try { return path.join(app.getPath('userData'), 'overlay-settings.json'); }
   catch { return path.join(app.getPath('userData'), 'overlay-settings.json'); }
@@ -361,7 +493,12 @@ function overlaySettingsFile() {
 function loadOverlaySettings() {
   try {
     const raw = JSON.parse(fs.readFileSync(overlaySettingsFile(), 'utf8'));
-    overlaySettings = overlayState.mergeOverlaySettings(raw);
+    /* While the server has not answered yet, a stored premium skin is left
+       alone instead of being thrown away. */
+    overlaySettings = overlayState.mergeOverlaySettings(
+      raw,
+      overlayEntitlement.known ? { premium: !!overlayEntitlement.premium } : undefined
+    );
   } catch { overlaySettings = overlayState.mergeOverlaySettings(null); }
   /* Older builds stored the position in their own file. */
   try {
@@ -438,8 +575,61 @@ function sendOverlaySettings() {
       compact: !!overlaySettings.compact,
       volume: overlaySettings.volume,
       clickThrough: !!overlayClickThrough,
+      accent: overlaySettings.accent,
+      font: overlaySettings.font,
+      opacity: overlaySettings.opacity,
+      scale: overlaySettings.scale,
+      showArt: overlaySettings.showArt,
+      customBg: overlaySettings.customBg,
+      /* The page locks the premium skins itself, but the main process
+         refuses them too, so the renderer is never trusted with that. */
+      premium: !!overlayEntitlement.premium,
+      premiumKnown: !!overlayEntitlement.known,
+      skins: overlayState.OVERLAY_SKIN_DEFS,
+      fonts: overlayState.OVERLAY_FONTS,
     });
   } catch {}
+}
+
+/* ---------- custom background picture ----------
+   The page sends the raw bytes over IPC and the main process writes them
+   next to the settings, so the picture survives a restart and the file
+   never has to stay where the user picked it from. */
+const CUSTOM_BG_MAX_BYTES = 8 * 1024 * 1024;
+const CUSTOM_BG_TYPES = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/bmp': 'bmp',
+};
+
+function customBackgroundFile(ext) {
+  try { return path.join(app.getPath('userData'), 'overlay-background.' + ext); }
+  catch { return null; }
+}
+
+function saveCustomBackground(bytes, type) {
+  const ext = CUSTOM_BG_TYPES[String(type || '').toLowerCase()];
+  if (!ext) return '';
+  let buf = null;
+  if (bytes instanceof ArrayBuffer) buf = Buffer.from(new Uint8Array(bytes));
+  else if (ArrayBuffer.isView(bytes)) buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  else if (Buffer.isBuffer(bytes)) buf = bytes;
+  if (!buf || !buf.length || buf.length > CUSTOM_BG_MAX_BYTES) return '';
+  const file = customBackgroundFile(ext);
+  if (!file) return '';
+  try { fs.writeFileSync(file, buf); } catch { return ''; }
+  try { return pathToFileURL(file).href; } catch { return ''; }
+}
+
+function saveCustomBackgroundDataUrl(dataUrl) {
+  const m = /^data:([^;,]+);base64,(.+)$/i.exec(String(dataUrl || ''));
+  if (!m) return '';
+  let buf;
+  try { buf = Buffer.from(m[2], 'base64'); } catch { return ''; }
+  return saveCustomBackground(buf, m[1]);
 }
 
 /* Click-through keeps the overlay visible over a game without swallowing the
@@ -461,6 +651,9 @@ function showOverlay() {
   setOverlayClickThrough(overlayClickThrough);
   sendOverlaySettings();
   pushOverlayState(true).catch(() => {});
+  /* Opening the overlay is a good moment to re-check the account: the user
+     may have bought premium while the app was running. */
+  refreshOverlayEntitlement().catch(() => {});
 }
 
 function toggleOverlay() {
@@ -660,8 +853,29 @@ function runOverlayCmd(cmd) {
     execDriver(`(() => { const b=[...document.querySelectorAll('button')].find(x=>(x.title||'')==='Like' || (x.getAttribute&&x.getAttribute('aria-label')||'').toLowerCase()==='like');
       if(b) b.click(); })()`);
   } else if (c === 'ui') {
+    /* The overlay page is not trusted with the settings: every value is
+       re-validated here, and a premium skin is refused unless the account
+       really has premium. */
     if (typeof cmd.skin === 'string') overlaySettings.skin = cmd.skin;
     if (typeof cmd.compact === 'boolean') overlaySettings.compact = cmd.compact;
+    if (typeof cmd.accent === 'string') overlaySettings.accent = cmd.accent;
+    if (typeof cmd.font === 'string') overlaySettings.font = cmd.font;
+    if (typeof cmd.opacity === 'number') overlaySettings.opacity = cmd.opacity;
+    if (typeof cmd.scale === 'number') overlaySettings.scale = cmd.scale;
+    if (typeof cmd.showArt === 'boolean') overlaySettings.showArt = cmd.showArt;
+    if (typeof cmd.customBg === 'string') overlaySettings.customBg = cmd.customBg;
+    if (cmd.customBgBytes) {
+      const url = saveCustomBackground(cmd.customBgBytes, cmd.customBgType);
+      if (url) overlaySettings.customBg = url;
+    }
+    if (cmd.customBgData) {
+      const url = saveCustomBackgroundDataUrl(cmd.customBgData);
+      if (url) overlaySettings.customBg = url;
+    }
+    overlaySettings = overlayState.mergeOverlaySettings(
+      overlaySettings,
+      overlayEntitlement.known ? { premium: !!overlayEntitlement.premium } : undefined
+    );
     saveOverlaySettings();
     sendOverlaySettings();
   } else if (c === 'click-through') {
@@ -712,12 +926,16 @@ ipcMain.handle('updates:install', () => {
 
 /* ---------- lifecycle ---------- */
 app.whenReady().then(() => {
+  loadOverlayEntitlement();
   loadOverlaySettings();
   createWindow();
   createTray();
   startStateTimer();
   setupUpdater();
   registerHotkeys();
+  /* The entitlement is re-checked every 10 minutes, so a gifted premium
+     that expires while the app is open locks the skins again on time. */
+  setInterval(() => { refreshOverlayEntitlement().catch(() => {}); }, 10 * 60 * 1000);
 });
 app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });
 app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch {} });
