@@ -1556,6 +1556,7 @@ const {
   describeResolverError,
   isResolverBotChallenge,
   isRetryableResolverError,
+  streamClientKey,
 } = require('./lib/stream-resolver');
 
 /* yt-dlp child processes interfere with one another on this VPS. Running
@@ -1661,8 +1662,12 @@ function ytdlpFlags(extra = {}) {
 
 const backgroundYtDlpJobs = createBackgroundJobRegistry();
 const foregroundYtDlpJobs = createClientJobRegistry();
-function cancelBackgroundYtDlpJobs() {
-  return backgroundYtDlpJobs.cancelAll();
+/* The background job that currently works on each track, so a foreground
+   click can join a warm-up that is already running instead of cancelling it
+   and paying for a second yt-dlp run. */
+const backgroundJobsByKey = new Map();
+function cancelBackgroundYtDlpJobs(exceptKey) {
+  return backgroundYtDlpJobs.cancelAllExcept(exceptKey);
 }
 
 function cancelledResolverError() {
@@ -1693,12 +1698,15 @@ async function runYtDlp(url, flags, options, job) {
 
 async function runYtDlpExclusive(url, flags, options) {
   cancelBackgroundYtDlpJobs();
+  /* A pasted link is foreground work, but it must never delay a track the
+     listener selected: the newest foreground job overtakes a queued one. */
   return ytDlpQueue.run(
     () => runYtDlp(url, flags, options, null),
     STREAM_RESOLVER_FOREGROUND_PRIORITY,
     {
       waitTimeoutMs: STREAM_RESOLVER_QUEUE_WAIT_MS,
       maxPending: STREAM_RESOLVER_QUEUE_MAX,
+      latestFirst: true,
     },
   );
 }
@@ -1727,7 +1735,8 @@ async function resolveYoutubeStream(query, job = {}) {
   if (job.cancelled) return { cancelled: true };
   /* Search flat, select a genuinely matching video, then extract only that
      video. The old ytsearch3 path extracted three complete videos and was the
-     main source of 50-140 second resolutions. */
+     main source of 50-140 second resolutions. At most one extra candidate is
+     tried, and only when the first match carries no audio stream at all. */
   const deadline = Date.now() + STREAM_RESOLVE_BUDGET_MS;
   const searchQueries = ['ytsearch5:' + query, 'ytsearch5:' + query + ' audio'];
   const candidates = [];
@@ -1830,6 +1839,7 @@ async function resolveFreshStream(query, options = {}) {
   if (typeof options.jobRef === 'object') options.jobRef.current = job;
   if (job.background) {
     backgroundYtDlpJobs.add(job);
+    if (job.key) backgroundJobsByKey.set(job.key, job);
   } else {
     if (options.supersede !== false) foregroundRegistry.cancelAll();
     foregroundRegistry.add(job);
@@ -1837,7 +1847,7 @@ async function resolveFreshStream(query, options = {}) {
   let result;
   try {
     result = await ytDlpQueue.run(
-      () => resolveYoutubeStream(query, job),
+      () => { job.started = true; return resolveYoutubeStream(query, job); },
       options.background
         ? STREAM_RESOLVER_BACKGROUND_PRIORITY
         : STREAM_RESOLVER_FOREGROUND_PRIORITY,
@@ -1856,8 +1866,10 @@ async function resolveFreshStream(query, options = {}) {
     }
     result = { error: `resolver: ${describeResolverError(error)}`, botBlocked: false };
   } finally {
-    if (job.background) backgroundYtDlpJobs.remove(job);
-    else {
+    if (job.background) {
+      backgroundYtDlpJobs.remove(job);
+      if (job.key && backgroundJobsByKey.get(job.key) === job) backgroundJobsByKey.delete(job.key);
+    } else {
       foregroundRegistry.remove(job);
       foregroundYtDlpJobs.release(options.clientKey, foregroundRegistry);
     }
@@ -1940,11 +1952,46 @@ function getStream(query, options = {}) {
   }
   if (retryAt) streamRetryAt.delete(key);
 
-  /* A foreground click supersedes a queued warm-up for the same track. */
+  /* A foreground click supersedes a queued warm-up for the same track and
+     stops the warm-ups that work on other tracks: background work never
+     competes with a selected track. The warm-up for this very track is the
+     one exception - it is joined below instead of thrown away. */
   if (!options.background) {
     const queuedAt = warmQueue.indexOf(key);
     if (queuedAt >= 0) warmQueue.splice(queuedAt, 1);
-    if (options.cancelBackground !== false) cancelBackgroundYtDlpJobs();
+    if (options.cancelBackground !== false) cancelBackgroundYtDlpJobs(key);
+  }
+
+  /* A warm-up for this exact track is already running. Join that work instead
+     of paying for a second yt-dlp run: the resolver runs one job at a time,
+     so a duplicate resolution is what makes the VPS miss its deadlines. A
+     warm-up that is still queued is not worth joining - it would keep the
+     listener waiting behind the queue. */
+  if (!options.background) {
+    const warmJob = backgroundJobsByKey.get(key);
+    const warming = backgroundPending.get(key, BACKGROUND_PENDING_SCOPE);
+    if (warmJob && warmJob.started && !warmJob.cancelled && warming) {
+      streamStats.dedupes++;
+      pendingMap.set(key, pendingScope, warming);
+      const release = () => {
+        if (pendingMap.get(key, pendingScope) === warming) {
+          pendingMap.delete(key, pendingScope, warming);
+        }
+      };
+      Promise.resolve(warming).then(release, release);
+      if (preview && !options.upgrade) {
+        streamStats.previews++;
+        return Promise.resolve({ ...preview, cache: 'preview' });
+      }
+      if (options.upgrade) return warming;
+      const warmPreview = lookupProviderPreview(query).then((data) => (
+        data ? { ...data, cache: 'preview' } : null
+      ));
+      return resolveFastestWithPreview(warming, warmPreview).then((result) => {
+        if (result.source === 'preview') streamStats.previews++;
+        return result.data;
+      });
+    }
   }
 
   const jobRef = {};
@@ -2198,9 +2245,11 @@ app.get('/stream', async (req, res) => {
 
   try {
     const sessionCookie = String(req.headers.cookie || '').match(/(?:^|;\s*)wpsid=([^;]+)/i);
-    const clientKey = sessionCookie
-      ? `session:${crypto.createHash('sha256').update(sessionCookie[1]).digest('hex').slice(0, 24)}`
-      : `guest:${String(req.ip || 'unknown')}`;
+    const visitorCookie = String(req.headers.cookie || '').match(/(?:^|;\s*)wpvid=([a-f0-9]{32})/i);
+    const clientKey = streamClientKey({
+      sessionId: sessionCookie ? sessionCookie[1] : '',
+      visitorId: visitorCookie ? visitorCookie[1] : '',
+    });
     const upgrade = req.query.upgrade === '1';
     const data = await getStream(query, {
       clientKey,

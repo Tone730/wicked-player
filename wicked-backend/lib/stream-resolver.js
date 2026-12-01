@@ -1,5 +1,7 @@
 'use strict';
 
+const crypto = require('crypto');
+
 /* yt-dlp becomes unreliable when several searches/extractions run at once:
    parallel child processes consistently hit the resolver's short deadline.
    Keep the expensive work serial while allowing a selected track to overtake
@@ -172,8 +174,16 @@ function createCancellableJobRegistry() {
     add(job) { jobs.add(job); },
     remove(job) { jobs.delete(job); },
     cancelAll() {
+      return this.cancelAllExcept();
+    },
+    /* Work for one track can be kept alive while everything else is
+       cancelled: a foreground click joins the warm-up that already runs for
+       the same track instead of throwing that work away. */
+    cancelAllExcept(keepKey) {
+      const keep = keepKey === undefined || keepKey === null ? null : String(keepKey);
       let cancelled = 0;
       for (const job of jobs) {
+        if (keep !== null && String(job.key || '') === keep) continue;
         job.cancelled = true;
         cancelled++;
         try { if (job.controller) job.controller.abort(); } catch {}
@@ -269,6 +279,9 @@ function createResolverJob(options = {}) {
   const job = {
     background: Boolean(options.background),
     cancelled: false,
+    /* Set when the job actually starts running. A queued warm-up is not worth
+       joining: it still has to wait for its turn in the serial resolver. */
+    started: false,
     child: null,
     controller: new AbortController(),
     key: options.key || '',
@@ -353,6 +366,20 @@ function describeResolverError(error, timeoutMs) {
   return `${text || 'Unknown yt-dlp error'}${botChallenge}`.slice(0, 240);
 }
 
+/* The scope one browser's resolutions belong to. Logged-in listeners are
+   scoped by their session. Guests are scoped by their browser, never by their
+   IP address: two visitors behind one NAT (or one shared machine) must never
+   cancel or join each other's resolution. Without a visitor id the request
+   gets a scope of its own, which is worse for de-duplication but never wrong. */
+function streamClientKey(options = {}) {
+  const hash = (value) => crypto.createHash('sha256').update(String(value)).digest('hex').slice(0, 24);
+  const sessionId = String(options.sessionId || '').trim();
+  if (sessionId) return `session:${hash(sessionId)}`;
+  const visitorId = String(options.visitorId || '').trim();
+  const guestScope = visitorId || crypto.randomBytes(16).toString('hex');
+  return `guest:${hash(guestScope)}`;
+}
+
 module.exports = {
   ResolverQueueOverflowError,
   ResolverQueueTimeoutError,
@@ -368,5 +395,6 @@ module.exports = {
   isRetryableResolverError,
   resolverErrorText,
   resolverStderrText,
+  streamClientKey,
   stripResolverCommand,
 };

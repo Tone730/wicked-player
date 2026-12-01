@@ -16,6 +16,7 @@ const {
   isResolverBotChallenge,
   isRetryableResolverError,
   resolverErrorText,
+  streamClientKey,
 } = require('../lib/stream-resolver');
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -237,11 +238,63 @@ test('background warm-ups are cancelled only after cache and dedupe checks', () 
   const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
   const start = server.indexOf('function getStream(query, options = {})');
   const pendingCheck = server.indexOf('if (pending)', start);
-  const cancellation = server.indexOf('cancelBackgroundYtDlpJobs();', pendingCheck);
+  const cancellation = server.indexOf('cancelBackgroundYtDlpJobs(key);', pendingCheck);
 
   assert.ok(start >= 0);
   assert.ok(pendingCheck > start);
   assert.ok(cancellation > pendingCheck);
+});
+
+test('a warm-up that is already running is joined instead of cancelled', () => {
+  const server = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+  const start = server.indexOf('function getStream(query, options = {})');
+  const end = server.indexOf('const warmQueue = []', start);
+  const block = server.slice(start, end);
+
+  /* The cancellation keeps the job that works on the same track, and the
+     reuse has to come after it so a still-running warm-up is joined. */
+  const cancellation = block.indexOf('cancelBackgroundYtDlpJobs(key);');
+  const reuse = block.indexOf('backgroundJobsByKey.get(key)');
+  assert.ok(cancellation >= 0);
+  assert.ok(reuse > cancellation);
+  assert.match(block, /warmJob\.started && !warmJob\.cancelled/);
+  assert.match(block, /backgroundPending\.get\(key, BACKGROUND_PENDING_SCOPE\)/);
+  /* A queued warm-up is never joined: it would keep the listener waiting. */
+  assert.match(block, /warmJob\.started/);
+});
+
+test('cancelling background work keeps the job that works on the same track', () => {
+  const registry = createCancellableJobRegistry();
+  const keepJob = createResolverJob({ key: 'track', background: true });
+  const otherJob = createResolverJob({ key: 'other track', background: true });
+  registry.add(keepJob);
+  registry.add(otherJob);
+
+  assert.equal(registry.cancelAllExcept('track'), 1);
+  assert.equal(keepJob.cancelled, false);
+  assert.equal(otherJob.cancelled, true);
+  assert.equal(otherJob.controller.signal.aborted, true);
+
+  assert.equal(registry.cancelAll(), 2);
+  assert.equal(keepJob.cancelled, true);
+});
+
+test('a guest scope follows the browser, never the IP address', () => {
+  const first = streamClientKey({ visitorId: 'a'.repeat(32) });
+  const second = streamClientKey({ visitorId: 'b'.repeat(32) });
+
+  assert.notEqual(first, second);
+  assert.equal(first, streamClientKey({ visitorId: 'a'.repeat(32) }));
+  assert.match(first, /^guest:[a-f0-9]{24}$/);
+  /* A signed-in listener is scoped by the session, never by the visitor id. */
+  assert.match(streamClientKey({ sessionId: 'session-token' }), /^session:[a-f0-9]{24}$/);
+  assert.notEqual(
+    streamClientKey({ sessionId: 'session-token' }),
+    streamClientKey({ sessionId: 'other-token' }),
+  );
+  /* Without any id the request still gets a scope of its own. */
+  assert.notEqual(streamClientKey(), streamClientKey());
+  assert.match(streamClientKey(), /^guest:[a-f0-9]{24}$/);
 });
 
 test('preview upgrades join the pending foreground resolution instead of polling previews', () => {
