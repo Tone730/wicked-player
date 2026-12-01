@@ -35,6 +35,7 @@ Install once and the app auto-updates from GitHub (`latest.yml`). Existing insta
 - **A lighter overlay** — the skin rules are plain CSS with no images, no webfonts and no animation loop. The overlay only redraws when something visible changes, so it costs nothing over a game.
 - **A real skin registry** — the app and the overlay page read the same skin list from one file, so a skin can never be offered in the list and refused in the app.
 - **See the library** — [docs/overlay-skins.md](docs/overlay-skins.md) lists every skin and where the original classic skins come from.
+- **A faster server** — clicking a track now joins the warm-up that is already resolving it instead of throwing that work away and starting a second download, so a track starts sooner and the server does half the work. Resolutions are also scoped per browser, so two listeners behind the same network can never cancel each other. (Server-side change, already live.)
 
 ## What's in v3.5.17
 
