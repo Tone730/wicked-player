@@ -61,8 +61,13 @@ try {
   # installer (antivirus, a stuck UAC prompt) cannot block the release.
   $outDir = Join-Path $PSScriptRoot 'dist'
   if ($env:WP_BUILD_OUT) { $outDir = $env:WP_BUILD_OUT }
-  npx.cmd electron-builder -w --config.directories.output=$outDir
-  if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE" }
+  # Packaging takes many minutes on a busy machine. The build log is written
+  # as it runs (never buffered until the end) so a slow build still leaves a
+  # trace to look at.
+  $buildLog = Join-Path $PSScriptRoot ("release-build-{0}.log" -f (Get-Date -Format 'yyyyMMdd-HHmmss'))
+  npx.cmd electron-builder -w --config.directories.output=$outDir 2>&1 | Tee-Object -FilePath $buildLog
+  if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE (log: $buildLog)" }
+  Write-Host "   build log: $buildLog" -ForegroundColor Gray
   node make-latest.js $outDir
   if ($LASTEXITCODE -ne 0) { throw "make-latest.js failed with exit code $LASTEXITCODE" }
 } finally {
